@@ -86,6 +86,20 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("网络") {
+                    Picker("UDP 传输（实验）", selection: udpModeBinding) {
+                        ForEach(UDPMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    Text(udpModeBinding.wrappedValue.detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("需要 Windows 放行 UDP 3389，且网络（含 VPN）允许 UDP；不可用时自动回退 TCP。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("维护") {
                     HStack {
                         Button("打开钥匙串访问") { openKeychainAccess() }
@@ -177,6 +191,18 @@ struct SettingsView: View {
                 message: L10n.t("请手动访问 https://github.com/xiaodaoatwc/LanRDP/releases/latest")
             )
         }
+    }
+
+    private var udpModeBinding: Binding<UDPMode> {
+        Binding(
+            get: {
+                if let mode = store.settings.udpMode {
+                    return mode
+                }
+                return (store.settings.preferUDP == true) ? .preferred : .off
+            },
+            set: { store.settings.udpMode = $0 }
+        )
     }
 
     private func openNotices() {

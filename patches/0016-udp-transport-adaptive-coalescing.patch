@@ -1,0 +1,170 @@
+diff -ruN --ex a/client/SDL/SDL3/sdl_context.cpp b/client/SDL/SDL3/sdl_context.cpp
+--- a/client/SDL/SDL3/sdl_context.cpp	2026-11-30 11:02:16
++++ b/client/SDL/SDL3/sdl_context.cpp	2026-11-30 11:02:17
+@@ -189,10 +189,46 @@
+ 		if ((maxWidth != 0) && (maxHeight != 0) &&
+ 		    !freerdp_settings_get_bool(settings, FreeRDP_SmartSizing))
+ 		{
+-			WLog_Print(sdl->getWLog(), WLOG_INFO, "Update size to %ux%u", maxWidth, maxHeight);
+-			if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, maxWidth))
++			UINT32 targetW = maxWidth;
++			UINT32 targetH = maxHeight;
++
++			/* LanRDP: HiDPI sessions must start at the logical size, otherwise the
++			 * first frames render at the monitor's native pixels and then switch. */
++			if (getenv("LANRDP_LOGICAL_MONITOR") != nullptr)
++			{
++				const char* desktopSize = getenv("LANRDP_DESKTOP_SIZE");
++				const char* windowSize = getenv("LANRDP_WINDOW_SIZE");
++				const char* size = (desktopSize && *desktopSize) ? desktopSize : windowSize;
++				unsigned int w = 0;
++				unsigned int h = 0;
++				if (size && (sscanf(size, "%ux%u", &w, &h) == 2) && (w > 0) && (h > 0))
++				{
++					targetW = w;
++					targetH = h;
++				}
++				else
++				{
++					/* Fullscreen: use the same logical size the display-control
++					 * layout will report (monitor pixels divided by the display
++					 * scale). SDL_GetDisplayBounds is in screen coordinates. */
++					SDL_Rect bounds = {};
++					if (SDL_GetDisplayBounds(SDL_GetPrimaryDisplay(), &bounds) &&
++					    (bounds.w > 0) && (bounds.h > 0))
++					{
++						targetW = static_cast<UINT32>(bounds.w);
++						targetH = static_cast<UINT32>(bounds.h);
++						WLog_Print(sdl->getWLog(), WLOG_WARN,
++						           "LanRDP: display bounds %dx%d", bounds.w, bounds.h);
++					}
++				}
++			}
++
++			WLog_Print(sdl->getWLog(), WLOG_WARN,
++			           "LanRDP: initial desktop %ux%u (monitors %ux%u)", targetW, targetH,
++			           maxWidth, maxHeight);
++			if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, targetW))
+ 				return FALSE;
+-			if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, maxHeight))
++			if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, targetH))
+ 				return FALSE;
+ 		}
+ 
+@@ -1072,7 +1108,13 @@
+ 	std::unique_lock lock(_critical);
+ 	auto surface = _primary.get();
+ 
+-	window.setCoalesce(hasPendingUpdates());
++	/* LanRDP: adaptive present coalescing. A single queued update still presents
++	 * immediately (identical to a fast LAN client); present skipping only kicks in
++	 * when several updates are already waiting, and the minimum present interval
++	 * grows under heavy backlog so the client can drain the socket. */
++	const size_t pending = pendingUpdates();
++	window.setCoalesce(pending >= 2);
++	window.setCoalesceInterval(pending >= 8 ? 33 : 8);
+ 
+ 	/* LanRDP: optional AVC420 YUV overlay (no YUV->RGB conversion, 1.5B/px upload). */
+ 	/* Opt-in while the YUV overlay path is stabilised: set LANRDP_AVC_YUV=1
+@@ -2217,6 +2259,11 @@
+ 	return !_queue.empty();
+ }
+ 
++size_t SdlContext::pendingUpdates()
++{
++	std::unique_lock lock(_queue_mux);
++	return _queue.size();
++}
+ 
+ bool SdlContext::setFullscreen(bool enter, bool forceOriginalDisplay)
+ {
+diff -ruN --ex a/client/SDL/SDL3/sdl_context.hpp b/client/SDL/SDL3/sdl_context.hpp
+--- a/client/SDL/SDL3/sdl_context.hpp	2026-11-30 11:02:16
++++ b/client/SDL/SDL3/sdl_context.hpp	2026-11-30 11:02:17
+@@ -99,6 +99,7 @@
+ 	void push(std::vector<SDL_Rect>&& rects);
+ 	[[nodiscard]] std::vector<SDL_Rect> pop();
+ 	[[nodiscard]] bool hasPendingUpdates();
++	[[nodiscard]] size_t pendingUpdates();
+ 
+ 	void setHasCursor(bool val);
+ 	[[nodiscard]] bool hasCursor() const;
+diff -ruN --ex a/client/SDL/SDL3/sdl_window.cpp b/client/SDL/SDL3/sdl_window.cpp
+--- a/client/SDL/SDL3/sdl_window.cpp	2026-11-30 11:02:16
++++ b/client/SDL/SDL3/sdl_window.cpp	2026-11-30 11:02:17
+@@ -723,6 +723,11 @@
+ 	_coalesce = coalesce;
+ }
+ 
++void SdlWindow::setCoalesceInterval(Uint32 ms)
++{
++	_coalesceInterval = ms;
++}
++
+ bool SdlWindow::drawYuvOverlay(const Uint8* y, const Uint8* u, const Uint8* v, Uint32 yStride,
+                               Uint32 uvStride, const SDL_Rect& src, const SDL_FRect& dst)
+ {
+@@ -761,7 +766,7 @@
+ 	/* LanRDP: coalesce presents while more damage is queued (another present
+ 	 * follows within a few milliseconds). The last frame of a burst is never
+ 	 * deferred because _coalesce is only set when more updates are pending. */
+-	if (_coalesce && (_lastPresent != 0) && ((SDL_GetTicks() - _lastPresent) < 8))
++	if (_coalesce && (_lastPresent != 0) && ((SDL_GetTicks() - _lastPresent) < _coalesceInterval))
+ 		return;
+ 
+ 	ensureRenderTarget();
+diff -ruN --ex a/client/SDL/SDL3/sdl_window.hpp b/client/SDL/SDL3/sdl_window.hpp
+--- a/client/SDL/SDL3/sdl_window.hpp	2026-11-30 11:02:16
++++ b/client/SDL/SDL3/sdl_window.hpp	2026-11-30 11:02:17
+@@ -93,6 +93,7 @@
+ 	                                  Uint32 yStride, Uint32 uvStride, const SDL_Rect& src,
+ 	                                  const SDL_FRect& dst);
+ 	void setCoalesce(bool coalesce);
++	void setCoalesceInterval(Uint32 ms);
+ 	/* Render interactive resize feedback overlay. */
+ 	bool paintResizeFrame(SDL_Surface* surface, SDL_Point off, bool contentChanged,
+ 	                      const SDL_Rect& inset = { 0, 0, 0, 0 }, bool fillRevealed = true,
+@@ -130,6 +131,7 @@
+ 	SDL_Renderer* _renderer = nullptr;
+ 	SDL_Texture* _renderTarget = nullptr;
+ 	bool _coalesce = false;
++	Uint32 _coalesceInterval = 8;
+ 	Uint64 _lastPresent = 0;
+ 	SDL_Texture* _gdiTexture = nullptr;
+ 	SDL_Texture* _yuvTexture = nullptr;
+diff -ruN --ex a/libfreerdp/core/multitransport.c b/libfreerdp/core/multitransport.c
+--- a/libfreerdp/core/multitransport.c	2026-11-30 11:02:17
++++ b/libfreerdp/core/multitransport.c	2026-11-30 11:02:17
+@@ -381,6 +381,8 @@
+ 	rdpSettings* settings = rdp->settings;
+ 	WINPR_ASSERT(settings);
+ 
++	WLog_WARN(TAG, "LanRDP: multitransport request id=%" PRIu32 " protocol=0x%04" PRIx16, reqId,
++	          reqProto);
+ 	WLog_DBG(TAG, "Initiate Multitransport Request: requestId %" PRIu32 ", protocol 0x%04" PRIx16,
+ 	         reqId, reqProto);
+ 
+@@ -475,6 +477,7 @@
+ 
+ 	/* The response goes out once the tunnel is up, or has failed. Answering before the server
+ 	 * has accepted the tunnel makes it drop the session. */
++	WLog_WARN(TAG, "LanRDP: setting up reliable UDP tunnel for request %" PRIu32, reqId);
+ 	WLog_INFO(TAG, "setting up a reliable UDP tunnel for request %" PRIu32, reqId);
+ 	return STATE_RUN_SUCCESS;
+ }
+@@ -571,6 +574,7 @@
+ 			EnterCriticalSection(&multi->lock);
+ 			multi->reliableResponseSent = TRUE;
+ 			multi->reliableState = FREERDP_MULTITRANSPORT_TUNNEL_READY;
++			WLog_WARN(TAG, "LanRDP: UDP tunnel ready");
+ 			LeaveCriticalSection(&multi->lock);
+ 			if (!multitransport_notify_state(multi, FREERDP_MULTITRANSPORT_TUNNEL_READY))
+ 				return FALSE;
+@@ -590,6 +594,7 @@
+ 				return TRUE;
+ 
+ 			const UINT32 reqId = rdpemt_get_request_id(emt);
++			WLog_WARN(TAG, "LanRDP: UDP tunnel failed, request %" PRIu32, reqId);
+ 			rdpemt_free(emt);
+ 
+ 			/* Soft-Sync only moves channels from TCP to UDP ([MS-RDPEDYC] 3.1.5.3), there is no

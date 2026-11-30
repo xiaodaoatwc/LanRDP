@@ -303,3 +303,21 @@
 /* Credential deletion */
 "删除凭据" = "Delete credential";
 "“%@”会从钥匙串删除；引用它的电脑会自动改为默认的直接登录，下次连接时输入用户名和密码。" = "“%@” will be removed from the Keychain; PCs that reference it fall back to the default direct login and ask for a username and password on the next connection.";
+
+/* Minimal bandwidth quality preset */
+"极低带宽" = "Very low bandwidth";
+"16 位色 + NSC，并额外关闭字体平滑和整窗拖动。适合中转 VPN、极高延迟或极低带宽；建议同时关闭音频。" = "16-bit color + NSC, with font smoothing and full-window drag disabled. For relayed VPNs, very high latency or very low bandwidth; turning off audio is recommended.";
+
+/* UDP transport */
+"网络" = "Network";
+"优先使用 UDP（实验）" = "Prefer UDP (experimental)";
+"服务器支持时优先使用 RDP 的 UDP 传输（MS-RDPEUDP），不可用时自动回退 TCP。需要 Windows 放行 UDP 3389，且网络（含 VPN）允许 UDP。" = "Prefer the RDP UDP transport (MS-RDPEUDP) when the server supports it, falling back to TCP otherwise. Requires Windows to allow UDP 3389 and the network (including the VPN) to pass UDP.";
+
+/* UDP transport modes */
+"UDP 传输（实验）" = "UDP transport (experimental)";
+"关闭（仅 TCP）" = "Off (TCP only)";
+"仅动态通道（输入走 TCP）" = "Dynamic channels only (input stays on TCP)";
+"全部通道（udp-preferred）" = "All channels (udp-preferred)";
+"不启用 RDP UDP，全部走 TCP。" = "Do not use RDP UDP; everything stays on TCP.";
+"图形等动态通道走 UDP，输入和静态通道留在 TCP；UDP 不可用时自动回退。" = "Dynamic channels such as graphics use UDP while input and static channels stay on TCP; falls back automatically when UDP is unavailable.";
+"所有通道（含输入）都走 UDP 隧道；延迟可能更低，但 UDP 拥塞时输入也会受影响。" = "All channels, including input, use the UDP tunnel; latency may be lower, but input can suffer when the UDP path is congested.";

@@ -76,6 +76,33 @@ enum FullscreenResolution: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum UDPMode: String, Codable, CaseIterable, Identifiable {
+    case off
+    case dynamicOnly
+    case preferred
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return L10n.t("关闭（仅 TCP）")
+        case .dynamicOnly: return L10n.t("仅动态通道（输入走 TCP）")
+        case .preferred: return L10n.t("全部通道（udp-preferred）")
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .off:
+            return L10n.t("不启用 RDP UDP，全部走 TCP。")
+        case .dynamicOnly:
+            return L10n.t("图形等动态通道走 UDP，输入和静态通道留在 TCP；UDP 不可用时自动回退。")
+        case .preferred:
+            return L10n.t("所有通道（含输入）都走 UDP 隧道；延迟可能更低，但 UDP 拥塞时输入也会受影响。")
+        }
+    }
+}
+
 enum RenderFilter: String, Codable, CaseIterable {
     case linear
     case nearest
@@ -162,6 +189,10 @@ struct PC: Identifiable, Codable, Hashable {
 struct AppSettings: Codable, Hashable {
     var binaryPath: String = ""
     var defaultCertificatePolicy: CertificatePolicy = .ask
+    // Legacy flag kept for configs written before udpMode existed.
+    var preferUDP: Bool?
+    // RDP UDP multitransport mode (MS-RDPEUDP / MS-RDPEMT).
+    var udpMode: UDPMode? = .dynamicOnly
     var language: AppLanguage = .system
     var showMostVisited: Bool = true
 

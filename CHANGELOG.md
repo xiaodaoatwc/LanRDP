@@ -3,6 +3,30 @@
 All notable changes to LanRDP are documented here.
 LanRDP 的主要变更记录在这里。
 
+## 1.14.8 — 2026-11-30
+
+### 中文
+
+- 新增 RDP UDP 传输（MS-RDPEUDP，实验）：设置 → 网络可选择「关闭 / 仅动态通道（输入走 TCP）/
+  全部通道（udp-preferred）」，UDP 不可用时自动回退 TCP。
+- 新增「极低带宽」画质：16 位色 + NSC，并关闭字体平滑和整窗拖动。
+- 自适应呈现合并：积压的待处理更新较多时才跳过中间呈现，局域网行为不变。
+- 修复 HiDPI 全屏启动时先以高分辨率渲染再切换的问题：连接前即按逻辑分辨率建立会话。
+- 常用分辨率中移除容易混淆的 HiDPI 50%/75% 预设。
+
+### English
+
+- New RDP UDP transport (MS-RDPEUDP, experimental): Settings → Network can choose
+  "Off / Dynamic channels only (input stays on TCP) / All channels (udp-preferred)", falling back
+  to TCP when UDP is unavailable.
+- New "Very low bandwidth" quality preset: 16-bit color + NSC with font smoothing and
+  full-window drag disabled.
+- Adaptive present coalescing: intermediate presents are skipped only when several updates are
+  already queued, so LAN behaviour is unchanged.
+- Fixed HiDPI fullscreen rendering at a high resolution before switching: the session is now
+  created at the logical resolution from the first frame.
+- Removed the confusing HiDPI 50%/75% presets from the common resolutions menu.
+
 ## 1.14.7 — 2026-11-24
 
 ### 中文

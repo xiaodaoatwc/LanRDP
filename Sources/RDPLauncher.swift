@@ -88,7 +88,8 @@ enum RDPLauncher {
         pc: PC,
         username: String,
         domain: String,
-        quality: QualityPreset = .balanced
+        quality: QualityPreset = .balanced,
+        udpMode: UDPMode = .off
     ) -> [String] {
         var args: [String] = []
 
@@ -214,6 +215,18 @@ enum RDPLauncher {
         }
 
         args.append(contentsOf: qualityArguments(quality))
+        switch udpMode {
+        case .off:
+            break
+        case .dynamicOnly:
+            // Dynamic channels (graphics) on UDP; input and static channels stay on
+            // TCP, so a congested UDP tunnel does not delay keyboard/mouse input.
+            args.append("/multitransport:udp")
+        case .preferred:
+            // [MS-RDPEMT] Prefer the reliable UDP transport for every channel;
+            // FreeRDP keeps TCP when the server or network does not offer UDP.
+            args.append("/multitransport:udp-preferred")
+        }
         // The SDL connection dialog is a small black progress window; the
         // manager app reports errors itself using the FreeRDP log.
         args.append("-sdl-connection-dialog")
@@ -235,6 +248,17 @@ enum RDPLauncher {
                 "-themes",
                 "-wallpaper",
                 "-menu-anims"
+            ]
+        case .minimal:
+            return [
+                "/network:wan",
+                "/bpp:16",
+                "+nsc",
+                "-themes",
+                "-wallpaper",
+                "-menu-anims",
+                "-fonts",
+                "-window-drag"
             ]
         }
     }

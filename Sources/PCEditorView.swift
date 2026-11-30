@@ -143,19 +143,6 @@ struct PCEditorView: View {
                                 Button("使用可见桌面（不含 Dock）") {
                                     useCurrentScreenSize()
                                 }
-                                Divider()
-                                if let hidpi = RDPLauncher.hiDPIResolution(factor: 0.5) {
-                                    Button("HiDPI 50%（\(hidpi.width)×\(hidpi.height)）") {
-                                        draft.width = hidpi.width
-                                        draft.height = hidpi.height
-                                    }
-                                }
-                                if let hidpi = RDPLauncher.hiDPIResolution(factor: 0.75) {
-                                    Button("HiDPI 75%（\(hidpi.width)×\(hidpi.height)）") {
-                                        draft.width = hidpi.width
-                                        draft.height = hidpi.height
-                                    }
-                                }
                             }
                             .fixedSize()
                             Text(L10n.f("当前：%ld×%ld", draft.width, draft.height))
@@ -163,9 +150,6 @@ struct PCEditorView: View {
                                 .foregroundStyle(.secondary)
                         }
 
-                        Text("HiDPI 预设按当前屏幕的物理分辨率换算，填入后仍可手动调整。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
 
                     Toggle("HiDPI（按逻辑分辨率显示）", isOn: hiDPIBinding)

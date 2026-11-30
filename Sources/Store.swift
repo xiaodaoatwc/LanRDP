@@ -408,6 +408,13 @@ final class Store: ObservableObject {
         Keychain.deletePassword(for: pc.id, service: Keychain.pcService)
     }
 
+    private var effectiveUDPMode: UDPMode {
+        if let mode = settings.udpMode {
+            return mode
+        }
+        return (settings.preferUDP == true) ? .preferred : .off
+    }
+
     // MARK: - Certificate prompt
 
     private func readCertPrompt(pcID: UUID, displayName: String) -> CertPrompt? {
@@ -630,7 +637,8 @@ final class Store: ObservableObject {
             pc: pc,
             username: username,
             domain: domain,
-            quality: quality
+            quality: quality,
+            udpMode: effectiveUDPMode
         )
         process.currentDirectoryURL = logsDirectory
         process.standardOutput = FileHandle.nullDevice
@@ -661,7 +669,10 @@ final class Store: ObservableObject {
             // Ask the client to report the logical monitor size (window pixels
             // divided by the display scale, which the client reads from SDL).
             environment["LANRDP_LOGICAL_MONITOR"] = "1"
-            if pc.displayMode != .fullScreen && !pc.multiMonitor {
+            if pc.displayMode == .fullScreen {
+                // The client derives the logical fullscreen size from the monitor
+                // pixels and the display scale; no extra hint needed.
+            } else if !pc.multiMonitor {
                 // Start the session at the logical size but keep the window at the
                 // configured point size, so the first frame already matches HiDPI
                 // (no high-resolution flash before the layout switch).

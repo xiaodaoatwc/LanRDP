@@ -6,6 +6,7 @@ enum QualityPreset: String, Codable, CaseIterable, Identifiable {
     case high
     case balanced
     case saver
+    case minimal
 
     var id: String { rawValue }
 
@@ -15,6 +16,7 @@ enum QualityPreset: String, Codable, CaseIterable, Identifiable {
         case .high: return L10n.t("高质量")
         case .balanced: return L10n.t("平衡")
         case .saver: return L10n.t("省流量")
+        case .minimal: return L10n.t("极低带宽")
         }
     }
 
@@ -28,6 +30,8 @@ enum QualityPreset: String, Codable, CaseIterable, Identifiable {
             return L10n.t("24 位色，自动选择网络类型。适合大多数 VPN/公网连接。")
         case .saver:
             return L10n.t("16 位色，启用 NSC，关闭壁纸、主题和菜单动画。适合高延迟或低带宽。")
+        case .minimal:
+            return L10n.t("16 位色 + NSC，并额外关闭字体平滑和整窗拖动。适合中转 VPN、极高延迟或极低带宽；建议同时关闭音频。")
         }
     }
 }
@@ -97,6 +101,8 @@ enum NetworkProbe {
             preset = .balanced
         } else if median <= 150 && jitter <= 40 {
             preset = .balanced
+        } else if median > 250 || jitter > 80 {
+            preset = .minimal
         } else {
             preset = .saver
         }
