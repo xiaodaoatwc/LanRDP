@@ -14,13 +14,15 @@ It works on LAN or WAN; WAN access usually needs port forwarding, a VPN, or a tu
 - Shared credentials or direct username/password login
 - Passwords stored in the macOS Keychain (with a 0600 local fallback)
 - Display modes: window, full screen, fixed resolution
-- Quality presets: Auto / High quality / Balanced / Data saver; Auto probes RTT and jitter before connecting
+- Quality presets: Auto / High quality / Balanced / Data saver / Very low bandwidth; Auto probes RTT and jitter before connecting
 - Common resolution presets and "use visible desktop" (excludes Dock/menu bar)
 - Retina/high-DPI scaling: 100%, 125%, 150%, 175%, 180%, 200%
 - Multiple monitors, clipboard, sound
+- UDP multitransport (experimental): off / dynamic channels only / all channels
+- Scaling filter: linear (default) or nearest
 - Local folder sharing (`\\tsclient\MacShare` on Windows)
 - Admin session (`mstsc /admin`) for RDS servers without an available CAL
-- Certificate policy: ignore (default), trust on first use, strict
+- Certificate policy: ask (default), trust on first use, strict, ignore
 - English and Simplified Chinese UI (System / 中文 / English)
 - Concise connection errors with a "View log" button
 

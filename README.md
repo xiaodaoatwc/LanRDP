@@ -356,3 +356,67 @@ Copyright (c) 2026 xiaodaoatwc
 ```
 
 完整文本见 [LICENSE](LICENSE)。FreeRDP、OpenSSL、SDL3、SDL3_ttf、FreeType 等第三方组件仍按各自许可证分发，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+
+---
+
+# LanRDP (English)
+
+A small RDP client for macOS, built on **FreeRDP 3.33.0** (`sdl-freerdp`).
+It does not require a Microsoft account and has no internet health check.
+It works on LAN or WAN; WAN access usually needs port forwarding, a VPN, or a tunnel.
+
+## What's New
+
+- **1.14.9**: fixed thin horizontal/vertical stripes after partial updates in HiDPI/scaled modes.
+- **1.14.8**: RDP UDP transport (experimental), "Very low bandwidth" quality preset, adaptive present coalescing, HiDPI fullscreen starts at the logical resolution.
+- **1.14.7**: fixed the hang/crash after leaving fullscreen; HiDPI window/fixed modes no longer render at a high resolution before switching.
+
+## Features
+
+- Add, edit, and organize PCs into groups; most visited and ungrouped collections
+- Drag PCs onto groups, or move them from the context menu
+- Shared credentials or direct username/password login
+- Passwords stored in the macOS Keychain (with a 0600 local fallback)
+- Display modes: window, full screen, fixed resolution
+- HiDPI (logical resolution) mode with a sharpness/bandwidth choice, plus a scaling filter (linear / nearest)
+- Quality presets: Auto / High quality / Balanced / Data saver / Very low bandwidth; Auto probes RTT and jitter before connecting
+- Certificate policy: ask (default), trust on first use, strict, ignore
+- UDP multitransport (experimental): off / dynamic channels only / all channels, with automatic TCP fallback
+- Multiple monitors, clipboard, sound, local folder sharing (`\\tsclient\MacShare`)
+- Admin session (`mstsc /admin`) for RDS servers without an available CAL
+- Built-in update link (Settings → Updates) to the latest GitHub release
+- English and Simplified Chinese UI (System / 中文 / English)
+- Concise connection errors with a "View log" button
+
+## Install
+
+Download `LanRDP-<version>-universal.dmg` from the Releases page, open it, and drag **LanRDP** to `Applications`.
+
+The app is ad-hoc signed and not notarized by Apple. If macOS blocks it, right-click the app and choose **Open**, or run:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/LanRDP.app
+```
+
+## Requirements
+
+- macOS 14 or later
+- Apple Silicon or Intel (Universal build)
+- TCP 3389 reachable on the target Windows PC (UDP 3389 for the optional UDP transport)
+- No Homebrew, XQuartz, FreeRDP, or Microsoft Remote Desktop installation required
+
+## Data
+
+```text
+~/Library/Application Support/LanRDP/config.json
+~/Library/Application Support/LanRDP/Logs/
+~/Library/Application Support/LanRDP/passwords-fallback.json
+```
+
+Passwords are stored in the macOS Keychain (`com.lanrdp.credentials`, `com.lanrdp.pcpasswords`) with a 0600 local fallback.
+
+## License
+
+LanRDP original code: MIT License, Copyright (c) 2026 xiaodaoatwc.
+Third-party components retain their own licenses; see `THIRD_PARTY_NOTICES.md`, `MODIFICATIONS.md`, and `patches/`.
