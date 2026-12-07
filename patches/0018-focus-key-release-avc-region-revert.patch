@@ -1,0 +1,161 @@
+diff -ruN --ex a/client/SDL/SDL3/sdl_context.cpp b/client/SDL/SDL3/sdl_context.cpp
+--- a/client/SDL/SDL3/sdl_context.cpp	2026-12-07 16:52:16
++++ b/client/SDL/SDL3/sdl_context.cpp	2026-12-07 16:52:16
+@@ -1425,6 +1425,13 @@
+ 
+ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
+ {
++	/* Release held keys when the window loses focus: macOS can switch focus while a
++	 * modifier is down, and without this the remote side keeps it pressed. */
++	if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST && getWindowForId(ev.windowID))
++	{
++		if (!getInputChannelContext().keyboard_focus_out())
++			return false;
++	}
+ 	if (!getDisplayChannelContext().handleEvent(ev))
+ 		return false;
+ 
+diff -ruN --ex a/client/SDL/SDL3/sdl_input.cpp b/client/SDL/SDL3/sdl_input.cpp
+--- a/client/SDL/SDL3/sdl_input.cpp	2026-12-07 16:52:16
++++ b/client/SDL/SDL3/sdl_input.cpp	2026-12-07 16:52:16
+@@ -351,7 +351,24 @@
+ 	                                        static_cast<Sint32>(pos.x), static_cast<Sint32>(pos.y));
+ }
+ 
++bool sdlInput::keyboard_focus_out()
++{
++	auto input = _sdl->context()->input;
++	WINPR_ASSERT(input);
+ 
++	/* Release every key still held on our side. macOS can take focus away while a
++	 * modifier is down (Cmd+Tab and similar), and the key-up then never reaches the
++	 * remote session, leaving e.g. the Windows key stuck. */
++	bool rc = true;
++	for (const auto scancode : _pressedKeys)
++	{
++		if (!freerdp_input_send_keyboard_event_ex(input, FALSE, FALSE, scancode))
++			rc = false;
++	}
++	_pressedKeys.clear();
++	return rc;
++}
++
+ /* This function is called to update the keyboard indicator LED */
+ BOOL sdlInput::keyboard_set_indicators(rdpContext* context, UINT16 led_flags)
+ {
+@@ -668,6 +685,12 @@
+ 		           ev.scancode, scancode, sc, ex ? " extended" : "");
+ 	}
+ #endif
++	const BOOL down = (ev.type == SDL_EVENT_KEY_DOWN);
++	if (down)
++		_pressedKeys.insert(scancode);
++	else
++		_pressedKeys.erase(scancode);
++
+ 	if (freerdp_settings_get_bool(_sdl->context()->settings, FreeRDP_UnicodeInput))
+ 	{
+ 		/* With key_event false the keycode follows the layout, also for non-Latin ones, where key
+diff -ruN --ex a/client/SDL/SDL3/sdl_input.hpp b/client/SDL/SDL3/sdl_input.hpp
+--- a/client/SDL/SDL3/sdl_input.hpp	2026-12-07 16:52:16
++++ b/client/SDL/SDL3/sdl_input.hpp	2026-12-07 16:52:16
+@@ -23,6 +23,7 @@
+ #include <map>
+ #include <list>
+ #include <atomic>
++#include <set>
+ 
+ #include <winpr/wtypes.h>
+ #include <freerdp/freerdp.h>
+@@ -46,6 +47,7 @@
+ 
+ 	[[nodiscard]] bool keyboard_sync_state();
+ 	[[nodiscard]] bool keyboard_focus_in();
++	[[nodiscard]] bool keyboard_focus_out();
+ 
+ 	[[nodiscard]] bool handleEvent(const SDL_KeyboardEvent& ev);
+ 
+@@ -71,6 +73,7 @@
+ 
+ 	SdlContext* _sdl = nullptr;
+ 	Uint32 _lastWindowID = 0;
++	std::set<UINT32> _pressedKeys;
+ 
+ 	// hotkey handling
+ 	bool _hotkeysEnabled = false;
+diff -ruN --ex a/libfreerdp/codec/h264.c b/libfreerdp/codec/h264.c
+--- a/libfreerdp/codec/h264.c	2026-12-07 16:52:16
++++ b/libfreerdp/codec/h264.c	2026-12-07 16:52:16
+@@ -134,25 +134,6 @@
+ }
+ 
+ WINPR_ATTR_NODISCARD
+-/* LanRDP: expand the decoded regions by one pixel so the edges of a partial
+- * AVC update cannot leave a stale row/column (visible as thin stripes) when the
+- * server's region rectangles do not cover the full changed area. The decoder
+- * output is a full frame, so the extra pixels are valid. */
+-static RECTANGLE_16* expand_rects(const RECTANGLE_16* rects, UINT32 count, UINT32 width,
+-                                  UINT32 height)
+-{
+-	RECTANGLE_16* out = calloc(count, sizeof(RECTANGLE_16));
+-	if (!out)
+-		return NULL;
+-	for (UINT32 i = 0; i < count; i++)
+-	{
+-		out[i].left = (rects[i].left > 0) ? rects[i].left - 1 : 0;
+-		out[i].top = (rects[i].top > 0) ? rects[i].top - 1 : 0;
+-		out[i].right = (rects[i].right < width) ? rects[i].right + 1 : width;
+-		out[i].bottom = (rects[i].bottom < height) ? rects[i].bottom + 1 : height;
+-	}
+-	return out;
+-}
+ 
+ static BOOL areRectsValid(wLog* log, UINT32 width, UINT32 height, const RECTANGLE_16* rects,
+                           UINT32 count)
+@@ -196,12 +177,12 @@
+ }
+ 
+ INT32 avc420_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, BYTE* pDstData,
+-                        DWORD DstFormat, UINT32 nDstStep, UINT32 nDstWidth, UINT32 nDstHeight,
+-                        const RECTANGLE_16* regionRects, UINT32 numRegionRects)
++                        DWORD DstFormat, UINT32 nDstStep, WINPR_ATTR_UNUSED UINT32 nDstWidth,
++                        WINPR_ATTR_UNUSED UINT32 nDstHeight, const RECTANGLE_16* regionRects,
++                        UINT32 numRegionRects)
+ {
+ 	int status = 0;
+ 	const BYTE* pYUVData[3];
+-	RECTANGLE_16* expanded = NULL;
+ 
+ 	if (!h264 || h264->Compressor)
+ 		return -1001;
+@@ -220,12 +201,8 @@
+ 	pYUVData[0] = h264->pYUVData[0];
+ 	pYUVData[1] = h264->pYUVData[1];
+ 	pYUVData[2] = h264->pYUVData[2];
+-	expanded = expand_rects(regionRects, numRegionRects, nDstWidth, nDstHeight);
+-	const BOOL rc = yuv420_context_decode(h264->yuv, pYUVData, h264->iStride, h264->YUVHeight,
+-	                                      DstFormat, pDstData, nDstStep,
+-	                                      expanded ? expanded : regionRects, numRegionRects);
+-	free(expanded);
+-	if (!rc)
++	if (!yuv420_context_decode(h264->yuv, pYUVData, h264->iStride, h264->YUVHeight, DstFormat,
++	                           pDstData, nDstStep, regionRects, numRegionRects))
+ 		return -1002;
+ 
+ 	return 1;
+@@ -683,12 +660,9 @@
+ 	pYUVDstData[0] = ppYUVDstData[0];
+ 	pYUVDstData[1] = ppYUVDstData[1];
+ 	pYUVDstData[2] = ppYUVDstData[2];
+-	RECTANGLE_16* expanded = expand_rects(rects, nrRects, nDstWidth, nDstHeight);
+-	const BOOL ok = yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
+-	                                      pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep,
+-	                                      expanded ? expanded : rects, nrRects);
+-	free(expanded);
+-	return ok;
++	return (yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
++	                              pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep, rects,
++	                              nrRects));
+ }
+ 
+ #if defined(AVC444_FRAME_STAT)

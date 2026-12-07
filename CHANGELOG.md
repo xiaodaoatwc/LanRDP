@@ -3,6 +3,23 @@
 All notable changes to LanRDP are documented here.
 LanRDP 的主要变更记录在这里。
 
+## 1.14.10 — 2026-12-07
+
+### 中文
+
+- 修复窗口失去焦点时修饰键卡住的问题：Cmd（映射为 Windows 键）在切换应用后可能一直处于按下
+  状态，导致之后输入 `l` 触发 Win+L 锁屏；现在失焦时会释放所有按下的键。
+- 修复视频画面出现绿色边框/绿线的问题：撤销 AVC420 局部更新区域的外扩（色度 2×2 下采样时
+  外扩会让色度偏移错位）；细条纹仍由整帧缩放绘制修复。
+
+### English
+
+- Fixed stuck modifier keys when the window loses focus: Cmd (mapped to the Windows key) could stay
+  pressed after switching apps, so typing `l` triggered Win+L; all held keys are now released on
+  focus loss.
+- Fixed green borders/lines around video: the AVC420 partial-update region expansion was reverted
+  (it misaligned 2x2 chroma); the thin-stripe fix from single-pass scaled drawing remains.
+
 ## 1.14.9 — 2026-12-07
 
 ### 中文
