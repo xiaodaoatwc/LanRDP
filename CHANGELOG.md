@@ -3,6 +3,19 @@
 All notable changes to LanRDP are documented here.
 LanRDP 的主要变更记录在这里。
 
+## 1.14.9 — 2026-12-07
+
+### 中文
+
+- 修复 HiDPI / 缩放模式下局部刷新出现的细横或纵条纹：缩放绘制改为整帧一次完成，
+  并对 AVC 局部更新的解码区域外扩 1 像素，避免边缘采样到旧画面。
+
+### English
+
+- Fixed the thin horizontal/vertical stripes that appeared after partial updates in HiDPI/scaled
+  modes: the scaled frame is now drawn in a single pass, and AVC partial-update decode regions are
+  expanded by one pixel so edges never sample stale pixels.
+
 ## 1.14.8 — 2026-11-30
 
 ### 中文
