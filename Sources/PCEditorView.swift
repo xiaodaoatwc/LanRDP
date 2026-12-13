@@ -188,6 +188,9 @@ struct PCEditorView: View {
                         .disabled(draft.displayMode == .fullScreen &&
                                   (draft.fullscreenFollowScreen ?? true) == false)
                     Toggle("多显示器", isOn: $draft.multiMonitor)
+                    Text("剪贴板：文本双向可用；文件仅支持本机复制到远程（远端文件请用共享文件夹）。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Toggle("管理员会话（/admin）", isOn: adminBinding)
                     Text("RDS 服务器没有可用 CAL 时，用管理员会话连接，相当于 mstsc /admin；需要该账户有管理员权限。")
                         .font(.caption)

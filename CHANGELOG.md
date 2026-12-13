@@ -3,6 +3,21 @@
 All notable changes to LanRDP are documented here.
 LanRDP 的主要变更记录在这里。
 
+## 1.14.11 — 2026-12-14
+
+### 中文
+
+- 修复全屏远程复制大文件后切回 macOS 时剪贴板文件被自动下载、占满带宽导致假死的问题：
+  剪贴板文件改为仅支持本机 → 远程，文本仍双向；远端内部的复制/粘贴不再触发任何文件传输。
+  远端文件请用共享文件夹传输。
+
+### English
+
+- Fixed the freeze after copying a large file in a fullscreen remote session and switching back to
+  macOS: the macOS/FreeRDP clipboard sync resolved the remote file promise and downloaded it. Files
+  are now only allowed from this Mac to the remote (text still works both ways); copy/paste inside
+  the remote session no longer transfers anything. Use the shared folder for files from the remote.
+
 ## 1.14.10 — 2026-12-07
 
 ### 中文
