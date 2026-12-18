@@ -6,6 +6,13 @@
 它不依赖 Microsoft 账号，也没有 Windows App 那套联网健康检查。
 只要目标 Windows 的 3389 端口可达，局域网和广域网都可以连接；广域网通常需要端口映射、VPN 或内网穿透。
 
+## 1.14.12 更新 / What's New
+
+- 远端文件/文件夹复制到 macOS 改为**按需传输**：复制时不下载，粘贴时才下载
+  （File Provider 占位文件，对齐微软远程桌面行为）。
+- 剪贴板文件恢复「远端 → 本机」，并支持文件夹（含子文件夹）；文本双向不变。
+- 修复粘贴出的文件/文件夹只读的问题（文件 0644、目录 0755）。
+
 ## 1.14.11 更新 / What's New
 
 - 修复全屏复制大文件后切回 macOS 触发剪贴板文件下载导致的假死：文件剪贴板仅支持本机 → 远程，
@@ -240,7 +247,7 @@ xattr -dr com.apple.quarantine lanrdp/build/LanRDP.app
 - 动态分辨率
 - Retina/高 DPI：100%、125%、150%、175%、200%（另保留 FreeRDP 原生 140%/180%）
 - 多显示器
-- 剪贴板、声音
+- 剪贴板（文本双向；远端文件/文件夹复制到本机时按需传输）、声音
 - 共享本地文件夹（Windows 中显示为 `\\tsclient\MacShare`）
 - 证书策略：忽略证书错误（默认，无提示）、首次信任、严格校验
 - 额外 FreeRDP 参数
@@ -393,7 +400,7 @@ It works on LAN or WAN; WAN access usually needs port forwarding, a VPN, or a tu
 - Quality presets: Auto / High quality / Balanced / Data saver / Very low bandwidth; Auto probes RTT and jitter before connecting
 - Certificate policy: ask (default), trust on first use, strict, ignore
 - UDP multitransport (experimental): off / dynamic channels only / all channels, with automatic TCP fallback
-- Multiple monitors, clipboard, sound, local folder sharing (`\\tsclient\MacShare`)
+- Multiple monitors, clipboard (text both ways; remote files/folders copied to this Mac transfer on demand), sound, local folder sharing (`\\tsclient\MacShare`)
 - Admin session (`mstsc /admin`) for RDS servers without an available CAL
 - Built-in update link (Settings → Updates) to the latest GitHub release
 - English and Simplified Chinese UI (System / 中文 / English)

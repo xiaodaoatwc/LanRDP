@@ -217,7 +217,27 @@ patch -p1 < patches/0012-logical-resolution-fullscreen-space.patch
 - **效果**：远端内部复制/粘贴不再触发任何文件传输；文本双向正常；本机文件可粘贴到远端；
   远端文件需通过共享文件夹传输。
 
+## 20. File Provider 剪贴板：远端文件按需传输
+
+- **修改**：
+  - `client/SDL/SDL3/sdl_clip.cpp/.hpp`：新增与主 App 的 Unix socket IPC
+    （`LANRDP_CLIPBOARD_SOCKET`），发送文件列表（`FILES/ITEM`）与会话标记（`SESSION`），
+    接收 `FETCH` 按需下载后回 `PATH`；远端文件 offer 改为空闲循环延迟重试（`poll()`，最多 60 次），
+    不再阻塞主线程；文件类 MIME 在 App 托管剪贴板时不写入 SDL 剪贴板；
+  - `client/SDL/SDL3/sdl_freerdp.cpp`：空闲循环调用 `sdlClip::poll()`；
+  - `client/common/client_cliprdr_file.c`：`cliprdr_file_context_set_local_clipboard_data`
+    在 `LANRDP_CLIPBOARD_SOCKET` 设置时只解析文件列表、不写 macOS 剪贴板（由主 App 托管）；
+    新增文件树入口 API（`entry_count` / `entry_info` / `fetch_entry`）与 pasteboard marker 查询；
+  - `client/common/client_cliprdr_file_apple.m/.h`：自有 offer 时 `get_file_urls` / `get_uri_list`
+    跳过读取，新增 pasteboard 会话标记检查；
+  - `include/freerdp/client/client_cliprdr_file.h`：导出文件树入口 API。
+- **原因**：需要对齐微软远程桌面「复制时不传输、粘贴时才传输」的行为。主 App 用 File Provider
+  扩展把远端文件暴露为无数据占位文件，客户端只在复制时取文件列表、粘贴时才按需下载，
+  因此要通过 socket 与主 App 协作，并让客户端不提前写 macOS 剪贴板。
+- **效果**：远端 → macOS 的文件/文件夹复制按需传输；文本双向；粘贴出的文件/文件夹权限正常。
+  已知限制：两个远程窗口之间粘贴多个文件夹暂不支持。
+
 修改日期：2026-11-08，2026-11-13 增补第 8 项，2026-11-15 增补第 9、10、11 项，
 2026-11-17 增补第 12 项，2026-11-19 增补第 13 项，2026-11-20 增补第 14 项，
 2026-11-24 增补第 15 项，2026-11-30 增补第 16 项，2026-12-07 增补第 17、18 项，
-2026-12-14 增补第 19 项。
+2026-12-14 增补第 19 项，2026-12-18 增补第 20 项。

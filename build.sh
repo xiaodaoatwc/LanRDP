@@ -45,6 +45,20 @@ cp "$ROOT/Resources/en.lproj/Localizable.strings" "$APP/Contents/Resources/en.lp
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$ROOT/MODIFICATIONS.md" "$ROOT/LICENSE" "$APP/Contents/Resources/"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
+echo "==> Compiling File Provider extension"
+FPA="$APP/Contents/PlugIns/LanRDPFileProvider.appex"
+mkdir -p "$FPA/Contents/MacOS"
+xcrun swiftc \
+    -parse-as-library -O \
+    -target arm64-apple-macos14.0 \
+    -sdk "$(xcrun --show-sdk-path)" \
+    -framework FileProvider -framework Foundation -framework UniformTypeIdentifiers \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    -module-name LanRDPFileProvider \
+    -o "$FPA/Contents/MacOS/LanRDPFileProvider" \
+    "$ROOT"/FileProvider/LanRDPFileProvider.swift
+cp "$ROOT/FileProvider/Info.plist" "$FPA/Contents/Info.plist"
+
 echo "==> Bundling sdl-freerdp and OpenSSL"
 cp "$FREERDP_BIN" "$APP/Contents/MacOS/sdl-freerdp"
 cp -L "$OPENSSL_DIR/libssl.3.dylib" "$APP/Contents/Frameworks/libssl.3.dylib"
@@ -86,7 +100,8 @@ for lib in "${FFMPEG_LIBS[@]}"; do
 done
 codesign --force --sign - "$APP/Contents/MacOS/sdl-freerdp"
 codesign --force --sign - "$APP/Contents/MacOS/LanRDP"
-codesign --force --sign - "$APP"
+codesign --force --sign - --entitlements "$ROOT/FileProvider/LanRDPFileProvider.entitlements" "$FPA"
+codesign --force --sign - --entitlements "$ROOT/Resources/LanRDP.entitlements" "$APP"
 xattr -cr "$APP"
 
 echo "==> Built $APP"

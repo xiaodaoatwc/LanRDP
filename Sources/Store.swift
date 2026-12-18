@@ -48,6 +48,8 @@ final class Store: ObservableObject {
     private var ignoredExitIDs: Set<UUID> = []
     private var askpassArtifacts: [UUID: AskpassArtifacts] = [:]
     private var launchCredentials: [UUID: (username: String, domain: String, password: String, quality: QualityPreset)] = [:]
+    private var clipboardBridges: [UUID: ClipboardBridge] = [:]
+    private var fileProviderBridge: FileProviderBridge?
     private var passwordCache: [UUID: String] = [:]
     private lazy var passwordVault = PasswordVault(
         url: configDirectory.appendingPathComponent("passwords-fallback.json")
@@ -93,6 +95,9 @@ final class Store: ObservableObject {
         load()
         L10n.language = settings.language
         migrateKeychainLabels()
+        let fp = FileProviderBridge()
+        fileProviderBridge = fp
+        fp.start()
     }
 
     private func migrateKeychainLabels() {
@@ -692,6 +697,14 @@ final class Store: ObservableObject {
             environment["FREERDP_ASKPASS"] = askpass.script.path
             askpassArtifacts[pc.id] = askpass
         }
+        if let bridge = ClipboardBridge(id: pc.id) {
+            bridge.onFiles = { [weak self] items in
+                self?.fileProviderBridge?.publish(items: items, from: bridge)
+            }
+            bridge.start()
+            clipboardBridges[pc.id] = bridge
+            environment["LANRDP_CLIPBOARD_SOCKET"] = bridge.path
+        }
         process.environment = environment
 
         let inputPipe = Pipe()
@@ -710,6 +723,11 @@ final class Store: ObservableObject {
                 try? self.logHandles[pcID]?.close()
                 self.logHandles[pcID] = nil
                 self.cleanupAskpass(for: pcID)
+                if let bridge = self.clipboardBridges[pcID] {
+                    self.fileProviderBridge?.unregister(bridge)
+                    bridge.stop()
+                }
+                self.clipboardBridges[pcID] = nil
 
                 if let prompt = self.readCertPrompt(pcID: pcID, displayName: displayName) {
                     NSLog("LanRDP cert prompt: %@ %@", prompt.pcName, prompt.fingerprint)

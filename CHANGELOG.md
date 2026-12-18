@@ -3,6 +3,29 @@
 All notable changes to LanRDP are documented here.
 LanRDP 的主要变更记录在这里。
 
+## 1.14.12 — 2026-12-18
+
+### 中文
+
+- 新增远端文件/文件夹复制到 macOS 的按需传输：通过 File Provider 扩展把远端文件暴露为
+  `~/Library/CloudStorage/LanRDP-远端文件` 里的无数据占位文件，复制时不占带宽，粘贴时才下载，
+  对齐微软远程桌面的行为。
+- 剪贴板文件恢复「远端 → 本机」方向，并支持文件夹（含子文件夹树）；文本仍双向。
+- 修复粘贴出的文件/文件夹权限只读的问题（文件 0644、目录 0755，可删除、可修改权限）。
+- 已知限制：两个远程窗口之间粘贴「多个文件夹」暂不支持；单个文件夹 + 文件、以及文本的跨窗口
+  复制粘贴可用。
+
+### English
+
+- Remote files/folders copied to macOS now transfer on demand: a File Provider extension exposes
+  them as dataless placeholders in `~/Library/CloudStorage/LanRDP-Remote Files`; nothing downloads
+  at copy time and the transfer starts when you paste, matching Microsoft Remote Desktop.
+- Clipboard files now work in the remote → Mac direction again, including folders (and nested trees);
+  text still works both ways.
+- Fixed pasted files/folders being read-only (files 0644, folders 0755 — deletable and re-permissionable).
+- Known limitation: pasting several folders between two remote windows is not supported yet; a single
+  folder plus files, and text, work across windows.
+
 ## 1.14.11 — 2026-12-14
 
 ### 中文

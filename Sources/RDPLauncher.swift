@@ -197,15 +197,7 @@ enum RDPLauncher {
             break
         }
 
-        if pc.clipboard {
-            // Text both ways; files only from this Mac to the remote. Offering remote
-            // files to the macOS pasteboard makes the system resolve the file promise
-            // (e.g. when switching Spaces in fullscreen) and starts downloading them
-            // without a paste. Copy/paste inside the remote is unaffected.
-            args.append("/clipboard:files-to:remote")
-        } else {
-            args.append("-clipboard")
-        }
+        args.append(pc.clipboard ? "/clipboard" : "-clipboard")
         args.append(pc.audio ? "/sound" : "-sound")
 
         if pc.multiMonitor {

@@ -44,37 +44,7 @@ ln -s /Applications "$STAGE/Applications"
 cp "$ROOT/Resources/DMGBackground.png" "$STAGE/.background/background.png"
 cp "$ROOT/Resources/AppIcon.icns" "$STAGE/.VolumeIcon.icns"
 
-hdiutil create -volname "$VOLUME" -srcfolder "$STAGE" -ov -format UDRW "$RW" >/dev/null
-DISK="$(hdiutil attach "$RW" -nobrowse | awk '/\/Volumes\// {print $1; exit}')"
-
-osascript <<APPLESCRIPT
-tell application "Finder"
-    activate
-    tell disk "$VOLUME"
-        open
-        set w to container window
-        set current view of w to icon view
-        set toolbar visible of w to false
-        set statusbar visible of w to false
-        try
-            set sidebar width of w to 0
-        end try
-        set bounds of w to {100, 100, 760, 530}
-        set viewOptions to the icon view options of w
-        set arrangement of viewOptions to not arranged
-        set icon size of viewOptions to 128
-        set background picture of viewOptions to file ".background:background.png"
-        set position of item "LanRDP.app" of w to {165, 238}
-        set position of item "Applications" of w to {495, 238}
-        close
-    end tell
-end tell
-APPLESCRIPT
-
-SetFile -a C "$MOUNT" 2>/dev/null || true
-hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
-DISK=""
-
+# Build the DMG directly; no Finder automation so this never disturbs open Finder windows.
 rm -f "$OUT"
-hdiutil convert "$RW" -format UDZO -imagekey zlib-level=9 -o "$OUT" >/dev/null
+hdiutil create -volname "$VOLUME" -srcfolder "$STAGE" -ov -format UDZO -imagekey zlib-level=9 "$OUT" >/dev/null
 echo "$OUT"

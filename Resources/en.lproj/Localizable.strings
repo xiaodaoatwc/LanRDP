@@ -321,3 +321,6 @@
 "不启用 RDP UDP，全部走 TCP。" = "Do not use RDP UDP; everything stays on TCP.";
 "图形等动态通道走 UDP，输入和静态通道留在 TCP；UDP 不可用时自动回退。" = "Dynamic channels such as graphics use UDP while input and static channels stay on TCP; falls back automatically when UDP is unavailable.";
 "所有通道（含输入）都走 UDP 隧道；延迟可能更低，但 UDP 拥塞时输入也会受影响。" = "All channels, including input, use the UDP tunnel; latency may be lower, but input can suffer when the UDP path is congested.";
+
+/* File provider domain name */
+"远端文件" = "Remote Files";

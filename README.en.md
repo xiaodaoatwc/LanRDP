@@ -17,7 +17,7 @@ It works on LAN or WAN; WAN access usually needs port forwarding, a VPN, or a tu
 - Quality presets: Auto / High quality / Balanced / Data saver / Very low bandwidth; Auto probes RTT and jitter before connecting
 - Common resolution presets and "use visible desktop" (excludes Dock/menu bar)
 - Retina/high-DPI scaling: 100%, 125%, 150%, 175%, 180%, 200%
-- Multiple monitors, clipboard, sound
+- Multiple monitors, clipboard (text both ways; remote files/folders copied to this Mac transfer on demand), sound
 - UDP multitransport (experimental): off / dynamic channels only / all channels
 - Scaling filter: linear (default) or nearest
 - Local folder sharing (`\\tsclient\MacShare` on Windows)

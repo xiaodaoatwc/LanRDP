@@ -1,0 +1,762 @@
+diff -ruN a/client/SDL/SDL3/sdl_clip.cpp b/client/SDL/SDL3/sdl_clip.cpp
+--- a/client/SDL/SDL3/sdl_clip.cpp	2026-12-18 23:00:43
++++ b/client/SDL/SDL3/sdl_clip.cpp	2026-12-18 23:00:43
+@@ -26,6 +26,14 @@
+ #include <algorithm>
+ #include <utility>
+ #include <cstring>
++#include <thread>
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <cerrno>
++#include <unistd.h>
++#include <sys/socket.h>
++#include <sys/un.h>
+ 
+ #include <winpr/wlog.h>
+ #include <winpr/image.h>
+@@ -34,6 +42,170 @@
+ #include "sdl_clip.hpp"
+ #include "sdl_context.hpp"
+ 
++/* LanRDP: optional on-demand file clipboard helper.
++ * The LanRDP app owns the pasteboard; this client only reports remote file offers
++ * and downloads a file when the app asks for it (i.e. when the user pastes). */
++static int g_clip_ipc_fd = -1;
++static std::thread g_clip_ipc_thread;
++static std::atomic<bool> g_clip_ipc_running{ false };
++
++/* TRUE when the files on the local pasteboard all live in the app's FileProvider
++ * domain (~/Library/CloudStorage/...). Those are remote files placed there by the
++ * LanRDP app; reading them here would download them without a paste. */
++static bool local_uris_are_cloudstorage(CliprdrFileContext* file)
++{
++	size_t size = 0;
++	char* list = cliprdr_file_context_get_local_uri_list(file, &size);
++	if (!list)
++		return false;
++	const std::string s(list, size);
++	free(list);
++	bool any = false;
++	size_t pos = 0;
++	while (pos < s.size())
++	{
++		size_t eol = s.find("\r\n", pos);
++		if (eol == std::string::npos)
++			eol = s.size();
++		const std::string u = s.substr(pos, eol - pos);
++		if (!u.empty())
++		{
++			any = true;
++			if (u.find("/Library/CloudStorage/") == std::string::npos)
++				return false;
++		}
++		pos = eol + 2;
++	}
++	return any;
++}
++
++
++static void clip_ipc_close(void)
++{
++	if (g_clip_ipc_fd >= 0)
++	{
++		close(g_clip_ipc_fd);
++		g_clip_ipc_fd = -1;
++	}
++}
++
++static void clip_ipc_send(const std::string& msg)
++{
++	if (g_clip_ipc_fd < 0)
++		return;
++	const char* p = msg.c_str();
++	size_t left = msg.size();
++	while (left > 0)
++	{
++		const ssize_t n = write(g_clip_ipc_fd, p, left);
++		if (n <= 0)
++		{
++			clip_ipc_close();
++			return;
++		}
++		p += n;
++		left -= static_cast<size_t>(n);
++	}
++}
++
++static std::string clip_ipc_clean(const char* text)
++{
++	std::string out = text ? text : "";
++	for (auto& c : out)
++	{
++		if ((c == '\t') || (c == '\n') || (c == '\r'))
++			c = ' ';
++	}
++	return out;
++}
++
++static void clip_ipc_loop(sdlClip* clip)
++{
++	std::string buf;
++	char tmp[4096];
++	while (g_clip_ipc_running.load())
++	{
++		const ssize_t n = read(g_clip_ipc_fd, tmp, sizeof(tmp));
++		if (n <= 0)
++			break;
++		buf.append(tmp, static_cast<size_t>(n));
++		size_t pos = 0;
++		while ((pos = buf.find('\n')) != std::string::npos)
++		{
++			std::string line = buf.substr(0, pos);
++			buf.erase(0, pos + 1);
++			if (line.rfind("FETCH\t", 0) == 0)
++			{
++				const size_t index = static_cast<size_t>(strtoull(line.c_str() + 6, nullptr, 10));
++				char* path = cliprdr_file_context_fetch_file(clip->fileContext(), index);
++				std::string reply = "PATH\t" + std::to_string(index) + "\t";
++				if (path)
++				{
++					reply += clip_ipc_clean(path);
++					free(path);
++				}
++				reply += "\n";
++				clip_ipc_send(reply);
++			}
++		}
++	}
++	clip_ipc_close();
++}
++
++static void clip_ipc_start(sdlClip* clip)
++{
++	const char* path = getenv("LANRDP_CLIPBOARD_SOCKET");
++	if (!path || (g_clip_ipc_fd >= 0))
++		return;
++
++	for (int i = 0; i < 50; i++)
++	{
++		const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
++		if (fd < 0)
++			return;
++		struct sockaddr_un addr = {};
++		addr.sun_family = AF_UNIX;
++		snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
++		if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0)
++		{
++			g_clip_ipc_fd = fd;
++			g_clip_ipc_running.store(true);
++			g_clip_ipc_thread = std::thread(clip_ipc_loop, clip);
++			return;
++		}
++		close(fd);
++		std::this_thread::sleep_for(std::chrono::milliseconds(100));
++	}
++}
++
++static void clip_ipc_stop(void)
++{
++	g_clip_ipc_running.store(false);
++	clip_ipc_close();
++	if (g_clip_ipc_thread.joinable())
++		g_clip_ipc_thread.join();
++}
++
++static void clip_ipc_notify_files(CliprdrFileContext* file, const std::string& uuid)
++{
++	if (g_clip_ipc_fd < 0 || !file)
++		return;
++	const size_t count = cliprdr_file_context_entry_count(file);
++	std::string msg = "SESSION\t" + uuid + "\nFILES\t" + std::to_string(count) + "\n";
++	for (size_t i = 0; i < count; i++)
++	{
++		char* relpath = nullptr;
++		UINT64 size = 0;
++		BOOL isDir = FALSE;
++		if (!cliprdr_file_context_entry_info(file, i, &relpath, &size, &isDir))
++			continue;
++		msg += "ITEM\t" + std::to_string(i) + "\t" + clip_ipc_clean(relpath) + "\t" +
++		       std::to_string(size) + "\t" + (isDir ? "1" : "0") + "\n";
++		free(relpath);
++	}
++	clip_ipc_send(msg);
++}
++
+ #if defined(__EMSCRIPTEN__)
+ #include <mutex>
+ class sdlClip;
+@@ -258,6 +430,7 @@
+ 	std::scoped_lock lock(_lock);
+ 	_ctx = clip;
+ 	clip->custom = this;
++	clip_ipc_start(this);
+ 	_ctx->MonitorReady = sdlClip::MonitorReady;
+ 	_ctx->ServerCapabilities = sdlClip::ReceiveServerCapabilities;
+ 	_ctx->ServerFormatList = sdlClip::ReceiveServerFormatList;
+@@ -277,6 +450,7 @@
+ bool sdlClip::uninit(CliprdrClientContext* clip)
+ {
+ 	WINPR_ASSERT(clip);
++	clip_ipc_stop();
+ #if defined(__EMSCRIPTEN__)
+ 	{
+ 		std::scoped_lock web(s_web_lock);
+@@ -353,11 +527,38 @@
+ 			cmimes.push_back(m.c_str());
+ 
+ 		/* Server files need native clipboard items on some platforms (macOS), which only the
+-		 * file context can offer. It requests the data with ClipDataCb like SDL does. */
+-		if (cliprdr_file_context_set_local_clipboard_data(_file, sdlClip::ClipDataCb, this,
+-		                                                  cmimes.data(), cmimes.size()))
++		 * file context can offer. It requests the data with ClipDataCb like SDL does.
++		 * Windows often fails the file-list data request right after a copy, so keep the
++		 * offer pending and retry it from the idle loop until the data is available. */
++		const bool hostedFiles =
++		    (getenv("LANRDP_CLIPBOARD_SOCKET") != nullptr) &&
++		    (std::find(mimes.begin(), mimes.end(), std::string("text/uri-list")) != mimes.end());
++		if (hostedFiles)
++		{
++			{
++				std::scoped_lock lock(_lock);
++				_pendingOfferMimes = mimes;
++				_pendingOfferAttempts = 0;
++				_pendingOffer = true;
++			}
++			poll();
+ 			return true;
++		}
+ 
++		/* Windows sends a text-only format list (the file path) right after a file copy.
++		 * Offering it through SDL would overwrite the File Provider file URL on the Mac
++		 * pasteboard, so keep the file URL for a short grace period. */
++		if (getenv("LANRDP_CLIPBOARD_SOCKET") != nullptr)
++		{
++			Uint64 lastFile = 0;
++			{
++				std::scoped_lock lock(_lock);
++				lastFile = _lastFileOfferMs;
++			}
++			if ((lastFile != 0) && (SDL_GetTicks() - lastFile < 3000))
++				return true;
++		}
++
+ 		/* SDL copies the mime type strings */
+ 		return SDL_SetClipboardData(sdlClip::ClipDataCb, sdlClip::ClipCleanCb, this, cmimes.data(),
+ 		                            cmimes.size());
+@@ -460,7 +661,8 @@
+ 		}
+ 		else if (mime_is_file(local_mime) || (local_mime == s_type_file_url))
+ 		{
+-			if (!filePushed)
++			/* Files from the app's FileProvider domain must not be re-advertised. */
++			if (!localFilesAreMyOffer() && !filePushed)
+ 			{
+ 				clientFormatNames.emplace_back(s_type_FileGroupDescriptorW);
+ 				filePushed = true;
+@@ -556,6 +758,53 @@
+ 	return _ctx->ClientCapabilities(_ctx, &capabilities);
+ }
+ 
++
++bool sdlClip::localFilesAreMyOffer()
++{
++	if (!cliprdr_file_context_pasteboard_has_marker(_file, _uuid.c_str()))
++		return false;
++	return local_uris_are_cloudstorage(_file);
++}
++
++void sdlClip::poll()
++{
++	if (getenv("LANRDP_CLIPBOARD_SOCKET") == nullptr)
++		return;
++
++	std::vector<std::string> mimes;
++	{
++		std::scoped_lock lock(_lock);
++		if (!_pendingOffer)
++			return;
++		mimes = _pendingOfferMimes;
++	}
++
++	std::vector<const char*> cmimes;
++	cmimes.reserve(mimes.size());
++	for (const auto& m : mimes)
++		cmimes.push_back(m.c_str());
++
++	if (cliprdr_file_context_set_local_clipboard_data(_file, sdlClip::ClipDataCb, this,
++	                                                  cmimes.data(), cmimes.size()))
++	{
++		{
++			std::scoped_lock lock(_lock);
++			_pendingOffer = false;
++			_pendingOfferMimes.clear();
++			_lastFileOfferMs = SDL_GetTicks();
++		}
++		clip_ipc_notify_files(_file, _uuid);
++		return;
++	}
++
++	std::scoped_lock lock(_lock);
++	if (++_pendingOfferAttempts >= 60)
++	{
++		_pendingOffer = false;
++		_pendingOfferMimes.clear();
++	}
++}
++
+ void sdlClip::clearServerFormats()
+ {
+ 	{
+@@ -563,6 +812,8 @@
+ 		std::scoped_lock lock(_lock);
+ 		_serverFormats.clear();
+ 		_cache_data.clear();
++		_pendingOffer = false;
++		_pendingOfferMimes.clear();
+ 		/* The WinPR clipboard may still hold local data converted for an earlier server request.
+ 		 * ClipDataCb() would hand that out instead of requesting the new server data. */
+ 		ClipboardEmpty(_system);
+@@ -850,7 +1101,8 @@
+ 	/* The local clipboard still holds what this session received from the server (the
+ 	 * server asked before our format list reached it). Reading it through SDL would call
+ 	 * ClipDataCb and ask the server for its own data, so fail the request instead. */
+-	if (hasMime(offered, _mime_uuid.c_str()))
++	if (hasMime(offered, _mime_uuid.c_str()) ||
++	    cliprdr_file_context_owns_pasteboard(_file))
+ 	{
+ 		WLog_Print(_log, WLOG_DEBUG, "local clipboard holds server data, not answering request");
+ 		return {};
+@@ -1229,6 +1481,16 @@
+ 
+ 	*size = 0;
+ 	uint32_t len = 0;
++
++	/* Reading our own remote file offer would resolve the lazy file items and
++	 * download the files without a paste. Only a local paste may do that. */
++	/* The app-hosted clipboard still holds the previous file URL when the next
++	 * offer arrives; that must not block fetching the server's FileGroupDescriptorW
++	 * list (which uses ClipDataCb via set_local_clipboard_data). */
++	if (mime_is_file(mime_type) &&
++	    (cliprdr_file_context_owns_pasteboard(clip->_file) ||
++	     clip->localFilesAreMyOffer()))
++		return nullptr;
+ 
+ 	if (mime_is_text(mime_type))
+ 	{
+diff -ruN a/client/SDL/SDL3/sdl_clip.hpp b/client/SDL/SDL3/sdl_clip.hpp
+--- a/client/SDL/SDL3/sdl_clip.hpp	2026-12-18 23:00:43
++++ b/client/SDL/SDL3/sdl_clip.hpp	2026-12-18 23:00:43
+@@ -76,6 +76,7 @@
+ class sdlClip
+ {
+   public:
++	[[nodiscard]] CliprdrFileContext* fileContext() const { return _file; }
+ 	explicit sdlClip(SdlContext* sdl);
+ 	virtual ~sdlClip();
+ 
+@@ -93,6 +94,10 @@
+ 	/* Answers the queued server CB_FORMAT_DATA_REQUESTs. Runs on the SDL main thread: the SDL
+ 	 * clipboard API is main-thread only, and ReceiveFormatDataRequest only queues them. */
+ 	void handleDataRequests();
++	/* Retries a pending remote file offer; called from the idle loop (main thread). */
++	void poll();
++	/* TRUE when this session's own File Provider offer is on the pasteboard. */
++	[[nodiscard]] bool localFilesAreMyOffer();
+ #if defined(__EMSCRIPTEN__)
+ 	/* SDL3 has no clipboard driver for the browser: the page exchanges text with the
+ 	 * browser clipboard and these functions connect it to the cliprdr channel. */
+@@ -181,4 +186,13 @@
+ 	bool _reading_server = false;
+ 	std::string _uuid;
+ 	std::string _mime_uuid;
++
++	/* last time a remote file offer was published (SDL_GetTicks ms) */
++	Uint64 _lastFileOfferMs = 0;
++
++	/* deferred remote file offer: retried from the idle loop until the server provides
++	 * the FileGroupDescriptorW data (Windows often fails the first request). */
++	bool _pendingOffer = false;
++	int _pendingOfferAttempts = 0;
++	std::vector<std::string> _pendingOfferMimes;
+ };
+diff -ruN a/client/SDL/SDL3/sdl_freerdp.cpp b/client/SDL/SDL3/sdl_freerdp.cpp
+--- a/client/SDL/SDL3/sdl_freerdp.cpp	2026-12-18 23:00:44
++++ b/client/SDL/SDL3/sdl_freerdp.cpp	2026-12-18 23:00:44
+@@ -314,6 +314,7 @@
+ 			}
+ 			/* Idle tick: poll the window size for fullscreen/macOS display changes. */
+ 			std::ignore = sdl->getDisplayChannelContext().pollWindowSize();
++			sdl->getClipboardChannelContext().poll();
+ 		}
+ 		rc = 1;
+ 	}
+diff -ruN a/client/common/client_cliprdr_file.c b/client/common/client_cliprdr_file.c
+--- a/client/common/client_cliprdr_file.c	2026-12-18 23:00:44
++++ b/client/common/client_cliprdr_file.c	2026-12-18 23:00:44
+@@ -3033,6 +3033,10 @@
+ 	if (!data || !apple_set_server_files(file, data, size))
+ 		return FALSE;
+ 
++	/* LanRDP: when the app hosts the clipboard (on-demand paste), keep the macOS
++	 * pasteboard out of it here; the app fetches the files when the user pastes. */
++	if (getenv("LANRDP_CLIPBOARD_SOCKET") != nullptr)
++		return TRUE;
+ 	WLog_Print(file->log, WLOG_DEBUG, "offering %" PRIuz " server files (%" PRIu32 " entries)",
+ 	           file->apple_top_level_count, file->apple_files_count);
+ 	return cliprdr_file_apple_offer(file->apple_top_level_count, apple_provide_file, file,
+@@ -3044,6 +3048,171 @@
+ 	WINPR_UNUSED(mime_types);
+ 	WINPR_UNUSED(count);
+ 	return FALSE;
++#endif
++}
++
++BOOL cliprdr_file_context_owns_pasteboard(CliprdrFileContext* file)
++{
++	WINPR_UNUSED(file);
++#if defined(WITH_CLIPRDR_FILE_APPLE)
++	return cliprdr_file_apple_owns_pasteboard();
++#else
++	return FALSE;
++#endif
++}
++
++size_t cliprdr_file_context_file_count(CliprdrFileContext* file)
++{
++#if defined(WITH_CLIPRDR_FILE_APPLE)
++	if (!file)
++		return 0;
++	return file->apple_top_level_count;
++#else
++	WINPR_UNUSED(file);
++	return 0;
++#endif
++}
++
++BOOL cliprdr_file_context_file_info(CliprdrFileContext* file, size_t index, char** name,
++                                    UINT64* size)
++{
++#if defined(WITH_CLIPRDR_FILE_APPLE)
++	if (!file || (index >= file->apple_top_level_count))
++		return FALSE;
++	const FILEDESCRIPTORW* descriptor = &file->apple_files[file->apple_top_level[index]];
++	if (name)
++		*name = apple_descriptor_name(descriptor);
++	if (size)
++		*size = (((UINT64)descriptor->nFileSizeHigh) << 32) | descriptor->nFileSizeLow;
++	return TRUE;
++#else
++	WINPR_UNUSED(file);
++	WINPR_UNUSED(index);
++	WINPR_UNUSED(name);
++	WINPR_UNUSED(size);
++	return FALSE;
++#endif
++}
++
++BOOL cliprdr_file_context_file_is_dir(CliprdrFileContext* file, size_t index)
++{
++#if defined(WITH_CLIPRDR_FILE_APPLE)
++	if (!file || (index >= file->apple_top_level_count))
++		return FALSE;
++	const FILEDESCRIPTORW* descriptor = &file->apple_files[file->apple_top_level[index]];
++	return ((descriptor->dwFlags & FD_ATTRIBUTES) != 0) &&
++	       ((descriptor->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
++#else
++	WINPR_UNUSED(file);
++	WINPR_UNUSED(index);
++	return FALSE;
++#endif
++}
++
++size_t cliprdr_file_context_entry_count(CliprdrFileContext* file)
++{
++#if defined(WITH_CLIPRDR_FILE_APPLE)
++	if (!file)
++		return 0;
++	return file->apple_files_count;
++#else
++	WINPR_UNUSED(file);
++	return 0;
++#endif
++}
++
++BOOL cliprdr_file_context_entry_info(CliprdrFileContext* file, size_t index, char** relpath,
++                                     UINT64* size, BOOL* isDir)
++{
++#if defined(WITH_CLIPRDR_FILE_APPLE)
++	if (!file || (index >= file->apple_files_count))
++		return FALSE;
++	const FILEDESCRIPTORW* descriptor = &file->apple_files[index];
++	if (relpath)
++	{
++		char* name = apple_descriptor_name(descriptor);
++		if (name)
++		{
++			*relpath = apple_local_relative_path(name);
++			free(name);
++		}
++		else
++			*relpath = nullptr;
++	}
++	if (size)
++		*size = (((UINT64)descriptor->nFileSizeHigh) << 32) | descriptor->nFileSizeLow;
++	if (isDir)
++		*isDir = ((descriptor->dwFlags & FD_ATTRIBUTES) != 0) &&
++		         ((descriptor->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
++	return TRUE;
++#else
++	WINPR_UNUSED(file);
++	WINPR_UNUSED(index);
++	WINPR_UNUSED(relpath);
++	WINPR_UNUSED(size);
++	WINPR_UNUSED(isDir);
++	return FALSE;
++#endif
++}
++
++BOOL cliprdr_file_context_pasteboard_has_marker(CliprdrFileContext* file, const char* uuid)
++{
++#if defined(WITH_CLIPRDR_FILE_APPLE)
++	WINPR_UNUSED(file);
++	return cliprdr_file_apple_pasteboard_has_marker(uuid);
++#else
++	WINPR_UNUSED(file);
++	WINPR_UNUSED(uuid);
++	return FALSE;
++#endif
++}
++
++char* cliprdr_file_context_fetch_entry(CliprdrFileContext* file, size_t index)
++{
++#if defined(WITH_CLIPRDR_FILE_APPLE)
++	if (!file || (index >= file->apple_files_count))
++		return nullptr;
++	const FILEDESCRIPTORW* descriptor = &file->apple_files[index];
++	char* name = apple_descriptor_name(descriptor);
++	if (!name)
++		return nullptr;
++	char* relative = apple_local_relative_path(name);
++	if (!relative)
++	{
++		free(name);
++		return nullptr;
++	}
++	if (!apple_download_entry(file, (UINT32)index, name))
++	{
++		free(name);
++		free(relative);
++		return nullptr;
++	}
++	free(name);
++
++	size_t plen = 0;
++	char* path = nullptr;
++	if (winpr_asprintf(&path, &plen, "%s/%s", file->apple_download_dir, relative) < 0)
++		path = nullptr;
++	free(relative);
++	return path;
++#else
++	WINPR_UNUSED(file);
++	WINPR_UNUSED(index);
++	return nullptr;
++#endif
++}
++
++char* cliprdr_file_context_fetch_file(CliprdrFileContext* file, size_t index)
++{
++#if defined(WITH_CLIPRDR_FILE_APPLE)
++	if (!file || (index >= file->apple_top_level_count))
++		return nullptr;
++	return apple_provide_file(file, index);
++#else
++	WINPR_UNUSED(file);
++	WINPR_UNUSED(index);
++	return nullptr;
+ #endif
+ }
+ 
+diff -ruN a/client/common/client_cliprdr_file_apple.h b/client/common/client_cliprdr_file_apple.h
+--- a/client/common/client_cliprdr_file_apple.h	2026-12-18 23:00:44
++++ b/client/common/client_cliprdr_file_apple.h	2026-12-18 23:00:44
+@@ -50,6 +50,16 @@
+ 	                              void* file_userdata, const char** mime_types, size_t mime_count,
+ 	                              cliprdr_file_context_data_fkt data_fkt, void* data_userdata);
+ 
++	/** \return TRUE while the remote session's files are offered on the pasteboard. */
++	WINPR_ATTR_NODISCARD
++	BOOL cliprdr_file_apple_owns_pasteboard(void);
++
++	/** Forget the offer state once the client advertises local formats again. */
++	void cliprdr_file_apple_server_files_done(void);
++
++	/** \return TRUE when the pasteboard carries this session marker \b uuid. */
++	BOOL cliprdr_file_apple_pasteboard_has_marker(const char* uuid);
++
+ 	/** \return a new, empty directory for the files of one offer, or nullptr.
+ 	 *  Free with free(). */
+ 	WINPR_ATTR_NODISCARD
+diff -ruN a/client/common/client_cliprdr_file_apple.m b/client/common/client_cliprdr_file_apple.m
+--- a/client/common/client_cliprdr_file_apple.m	2026-12-18 23:00:44
++++ b/client/common/client_cliprdr_file_apple.m	2026-12-18 23:00:44
+@@ -29,9 +29,34 @@
+ static const char s_mime_uri_list[] = "text/uri-list";
+ static const char s_mime_text_utf8[] = "text/plain;charset=utf-8";
+ 
++/* TRUE while the pasteboard holds the remote session's file offer */
++static BOOL s_server_files_active = NO;
++
++static BOOL pasteboard_has_finder_files(NSPasteboard *pasteboard)
++{
++	for (NSPasteboardType type in [pasteboard types])
++	{
++		if ([type isEqualToString:@"com.apple.finder.node"] ||
++		    [type isEqualToString:@"NSFilenamesPboardType"])
++			return YES;
++	}
++	return NO;
++}
++
+ static NSArray<NSURL *> *get_file_urls(void)
+ {
+ 	NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
++
++	/* While the remote session's files sit on the pasteboard, only a genuine Finder
++	 * copy may be read: reading our own file URLs would download the remote files
++	 * without a paste. Finder marks its copies with these types. */
++	if (s_server_files_active)
++	{
++		if (!pasteboard_has_finder_files(pasteboard))
++			return @[];
++		s_server_files_active = NO;
++	}
++
+ 	NSDictionary *options = @{NSPasteboardURLReadingFileURLsOnlyKey: @YES};
+ 	return [pasteboard readObjectsForClasses:@[[NSURL class]] options:options];
+ }
+@@ -52,7 +77,18 @@
+ 		}
+ 
+ 		if ([list length] == 0)
++		{
++			if (s_server_files_active)
++			{
++				/* Empty but not NULL: the caller must not fall back to reading
++				 * public.file-url, which would resolve our own file item. */
++				char *empty = calloc(1, 1);
++				if (empty && size)
++					*size = 0;
++				return empty;
++			}
+ 			return NULL;
++		}
+ 
+ 		char *data = strdup([list UTF8String]);
+ 		if (data && size)
+@@ -124,6 +160,7 @@
+ 
+ @end
+ 
++
+ /* Text becomes the native string, text/uri-list the file items. Everything else keeps its
+  * own type, so the caller still recognises the copy as its own (e.g. by a private type)
+  * when the pasteboard change comes back to it. */
+@@ -166,6 +203,7 @@
+ 			s_data_fkt = data_fkt;
+ 			s_data_userdata = data_userdata;
+ 			s_generation++;
++			s_server_files_active = YES;
+ 
+ 			NSDictionary<NSPasteboardType, NSString *> *mimeTypes =
+ 			    get_item_types(mime_types, mime_count);
+@@ -197,13 +235,35 @@
+ 			NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+ 			/* Universal Clipboard reads new contents right away, which would download
+ 			 * every copied file. Keep the files on this Mac until they are pasted. */
+-			[pasteboard prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+-			return [pasteboard writeObjects:items];
++			[pasteboard clearContents];
++			const BOOL wrc = [pasteboard writeObjects:items];
++			return wrc;
+ 		}
+ 	}
+ 	return FALSE;
+ }
+ 
++BOOL cliprdr_file_apple_pasteboard_has_marker(const char* uuid)
++{
++	if (!uuid)
++		return NO;
++	NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
++	NSString *marker = [pasteboard stringForType:@"com.lanrdp.clipboard.session"];
++	if (!marker)
++		return NO;
++	return [marker isEqualToString:[NSString stringWithUTF8String:uuid]];
++}
++
++BOOL cliprdr_file_apple_owns_pasteboard(void)
++{
++	return s_server_files_active;
++}
++
++void cliprdr_file_apple_server_files_done(void)
++{
++	s_server_files_active = NO;
++}
++
+ static NSString *download_root(void)
+ {
+ 	NSString *name = [NSString stringWithFormat:@"freerdp-clipboard-%d", getpid()];
+@@ -245,6 +305,7 @@
+ 		s_data_fkt = NULL;
+ 		s_data_userdata = NULL;
+ 		s_generation++;
++		s_server_files_active = NO;
+ 		s_providers = nil;
+ 		[[NSFileManager defaultManager] removeItemAtPath:download_root() error:nil];
+ 	}
+diff -ruN a/include/freerdp/client/client_cliprdr_file.h b/include/freerdp/client/client_cliprdr_file.h
+--- a/include/freerdp/client/client_cliprdr_file.h	2026-12-18 23:00:44
++++ b/include/freerdp/client/client_cliprdr_file.h	2026-12-18 23:00:44
+@@ -168,6 +168,39 @@
+ 	FREERDP_API char* cliprdr_file_context_get_local_uri_list(CliprdrFileContext* file,
+ 	                                                          size_t* size);
+ 
++WINPR_ATTR_NODISCARD
++BOOL cliprdr_file_context_owns_pasteboard(CliprdrFileContext* file);
++
++/** Number of top level files in the current remote file offer. */
++FREERDP_API size_t cliprdr_file_context_file_count(CliprdrFileContext* file);
++
++/** Name and size of top level file \b index. \b name must be freed with free(). */
++FREERDP_API BOOL cliprdr_file_context_file_info(CliprdrFileContext* file, size_t index,
++                                                char** name, UINT64* size);
++
++/** Download top level file \b index on demand and return its local path.
++ *  Free with free(). */
++FREERDP_API char* cliprdr_file_context_fetch_file(CliprdrFileContext* file, size_t index);
++
++/** TRUE when top level item \b index is a directory. */
++FREERDP_API BOOL cliprdr_file_context_file_is_dir(CliprdrFileContext* file, size_t index);
++
++/** Number of entries (files and folders) in the whole remote file tree. */
++FREERDP_API size_t cliprdr_file_context_entry_count(CliprdrFileContext* file);
++
++/** Relative path (using '/'), size and directory flag of tree entry \b index.
++ *  \b relpath must be freed with free(). */
++FREERDP_API BOOL cliprdr_file_context_entry_info(CliprdrFileContext* file, size_t index,
++                                                 char** relpath, UINT64* size, BOOL* isDir);
++
++/** Download a single tree entry \b index on demand and return its local path.
++ *  Free with free(). */
++FREERDP_API char* cliprdr_file_context_fetch_entry(CliprdrFileContext* file, size_t index);
++
++/** TRUE when the macOS pasteboard is marked as \b uuid (this session's own offer). */
++FREERDP_API BOOL cliprdr_file_context_pasteboard_has_marker(CliprdrFileContext* file,
++                                                            const char* uuid);
++
+ #ifdef __cplusplus
+ }
+ #endif
