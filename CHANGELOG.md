@@ -3,6 +3,34 @@
 All notable changes to LanRDP are documented here.
 LanRDP 的主要变更记录在这里。
 
+## 1.14.13 — 2026-12-19
+
+### 中文
+
+- 修复两个远程窗口之间复制、粘贴「多个文件夹」失败的问题：发布远端文件 offer 前先完整枚举所有目录，
+  另外为当前 offer 生成一棵由真实目录和符号链接组成的镜像树，供其它 LanRDP 窗口读取文件列表；
+  文件内容仍通过 File Provider 按需下载，远端请求时才传输。
+- 发布剪贴板前预先枚举目录树，其它读取 macOS 剪贴板的客户端（如 Microsoft Remote Desktop）
+  在多个文件夹时也能拿到完整列表。
+- 修复从 macOS Finder 或 Microsoft Remote Desktop 窗口复制文件夹到 LanRDP 远程窗口失败：
+  目录 URL 末尾的 `/` 会让文件列表生成失败，现在会先规范化为不带末尾斜杠的路径。
+- 修复切换回远程窗口时偶发的崩溃退出：SDL 读取 macOS 剪贴板类型列表时，两次遍历之间可能
+  出现空项；改为一次快照后再生成列表（`patches/sdl-0001-clipboard-mime-snapshot.patch`）。
+
+### English
+
+- Fixed copying and pasting multiple folders between two remote windows: the full directory tree of a
+  remote file offer is now enumerated before it is published, and a mirror tree of real directories
+  and symlinks is exposed for other LanRDP windows to read the file list. File contents still load on
+  demand through File Provider and transfer only when the remote asks for them.
+- Pre-enumerating the directory tree before publishing also gives other clients that read the macOS
+  pasteboard (such as Microsoft Remote Desktop) a complete list when several folders are copied.
+- Fixed pasting folders from macOS Finder or from a Microsoft Remote Desktop window into a LanRDP
+  remote window: a directory URL's trailing slash made file list generation fail; it is normalized now.
+- Fixed the occasional crash when switching back to a remote window: SDL could produce a NULL entry
+  while reading the macOS pasteboard type list in two passes; it now snapshots the list once
+  (`patches/sdl-0001-clipboard-mime-snapshot.patch`).
+
 ## 1.14.12 — 2026-12-18
 
 ### 中文

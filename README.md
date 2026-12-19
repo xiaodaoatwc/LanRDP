@@ -6,6 +6,14 @@
 它不依赖 Microsoft 账号，也没有 Windows App 那套联网健康检查。
 只要目标 Windows 的 3389 端口可达，局域网和广域网都可以连接；广域网通常需要端口映射、VPN 或内网穿透。
 
+## 1.14.13 更新 / What's New
+
+- 修复两个远程窗口之间粘贴**多个文件夹**失败：发布前完整枚举目录树，并用镜像树提供稳定的文件列表；
+  文件内容仍在粘贴到远端时按需下载。
+- 修复从 macOS Finder 或 Microsoft Remote Desktop 复制文件夹到 LanRDP 远程窗口失败（目录 URL
+  末尾斜杠导致文件列表生成失败）。
+- 修复切回远程窗口时偶发的崩溃退出（SDL 剪贴板类型列表改为一次快照）。
+
 ## 1.14.12 更新 / What's New
 
 - 远端文件/文件夹复制到 macOS 改为**按需传输**：复制时不下载，粘贴时才下载
@@ -247,7 +255,7 @@ xattr -dr com.apple.quarantine lanrdp/build/LanRDP.app
 - 动态分辨率
 - Retina/高 DPI：100%、125%、150%、175%、200%（另保留 FreeRDP 原生 140%/180%）
 - 多显示器
-- 剪贴板（文本双向；远端文件/文件夹复制到本机时按需传输）、声音
+- 剪贴板（文本双向；远端文件/文件夹复制到本机时按需传输；两个远程窗口之间可粘贴多个文件夹）、声音
 - 共享本地文件夹（Windows 中显示为 `\\tsclient\MacShare`）
 - 证书策略：忽略证书错误（默认，无提示）、首次信任、严格校验
 - 额外 FreeRDP 参数
@@ -285,6 +293,9 @@ cd lanrdp
 - FFmpeg 9.0.2 —— **LGPL-only 构建**，用 `./scripts/ffmpeg-lgpl.sh arm64` 生成到
   `.build/ffmpeg-lgpl/arm64`；FreeRDP 配置时需指定该前缀（`PKG_CONFIG_LIBDIR`）。
   App 以动态库形式打包 `libavcodec/libavutil/libswscale/libswresample/libavformat/libavfilter/libavdevice`。
+
+如果从源码重建 SDL3，请先应用 `patches/sdl-0001-clipboard-mime-snapshot.patch`，
+否则切回远程窗口时可能因剪贴板类型解析崩溃。
 
 当前 `.build` 中已经包含这些依赖和 FreeRDP 源码构建产物。
 

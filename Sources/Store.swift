@@ -704,6 +704,12 @@ final class Store: ObservableObject {
             bridge.start()
             clipboardBridges[pc.id] = bridge
             environment["LANRDP_CLIPBOARD_SOCKET"] = bridge.path
+            if let mirror = self.fileProviderBridge?.mirrorCurrentURL {
+                // Other LanRDP windows read the current offer's file tree through
+                // this stable, fully-enumerable mirror instead of the dataless
+                // File Provider placeholders.
+                environment["LANRDP_CLIPBOARD_MIRROR"] = mirror.path
+            }
         }
         process.environment = environment
 

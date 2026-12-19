@@ -1,0 +1,179 @@
+diff -ruN a/client/SDL/SDL3/sdl_clip.cpp b/client/SDL/SDL3/sdl_clip.cpp
+--- a/client/SDL/SDL3/sdl_clip.cpp	2026-12-19 00:02:47
++++ b/client/SDL/SDL3/sdl_clip.cpp	2026-12-19 00:02:47
+@@ -1208,7 +1208,8 @@
+ 		std::shared_ptr<void> sdldata;
+ 		if (formatId == fileFormatId)
+ 			sdldata =
+-			    std::shared_ptr<void>(cliprdr_file_context_get_local_uri_list(_file, &size), free);
++			    std::shared_ptr<void>(cliprdr_file_context_get_transfer_uri_list(_file, &size),
++			                          free);
+ 		if (!sdldata)
+ 			sdldata = std::shared_ptr<void>(SDL_GetClipboardData(candidate.mime, &size), SDL_free);
+ 		if (!sdldata || (size > UINT32_MAX))
+diff -ruN a/client/common/client_cliprdr_file.c b/client/common/client_cliprdr_file.c
+--- a/client/common/client_cliprdr_file.c	2026-12-19 00:02:47
++++ b/client/common/client_cliprdr_file.c	2026-12-19 00:02:47
+@@ -3229,3 +3229,17 @@
+ 	return nullptr;
+ #endif
+ }
++
++char* cliprdr_file_context_get_transfer_uri_list(CliprdrFileContext* file, size_t* size)
++{
++	WINPR_ASSERT(file);
++	WINPR_ASSERT(size);
++
++	*size = 0;
++#if defined(WITH_CLIPRDR_FILE_APPLE)
++	return cliprdr_file_apple_get_transfer_uri_list(size);
++#else
++	WINPR_UNUSED(file);
++	return nullptr;
++#endif
++}
+diff -ruN a/client/common/client_cliprdr_file_apple.h b/client/common/client_cliprdr_file_apple.h
+--- a/client/common/client_cliprdr_file_apple.h	2026-12-19 00:02:47
++++ b/client/common/client_cliprdr_file_apple.h	2026-12-19 00:02:47
+@@ -42,6 +42,12 @@
+ 	WINPR_ATTR_NODISCARD
+ 	char* cliprdr_file_apple_get_uri_list(size_t* size);
+ 
++	/** Like cliprdr_file_apple_get_uri_list, but for the local-to-remote file list
++	 *  of another LanRDP window: maps top level items to the app's fully enumerable
++	 *  mirror tree when the pasteboard is one of our offers. Free with free(). */
++	WINPR_ATTR_NODISCARD
++	char* cliprdr_file_apple_get_transfer_uri_list(size_t* size);
++
+ 	/** Put \b count file items on the general pasteboard. The first item also carries
+ 	 *  \b mime_types: text as the native string, other types as they are. Contents are
+ 	 *  only requested from the callbacks when an application pastes them. */
+diff -ruN a/client/common/client_cliprdr_file_apple.m b/client/common/client_cliprdr_file_apple.m
+--- a/client/common/client_cliprdr_file_apple.m	2026-12-19 00:02:47
++++ b/client/common/client_cliprdr_file_apple.m	2026-12-19 18:00:59
+@@ -61,6 +61,21 @@
+ 	return [pasteboard readObjectsForClasses:@[[NSURL class]] options:options];
+ }
+ 
++/* WinPR's local file list walks a path with FindFirstFile; a directory URL
++ * written by Finder ends in '/', which makes that lookup search for an empty
++ * file name and fail. Drop the trailing slashes (keeping the file:/// prefix). */
++static void append_uri_list_entry(NSMutableString *list, NSURL *url)
++{
++	NSURL *path_url = [url filePathURL];
++	if (!path_url)
++		return;
++
++	NSString *entry = [path_url absoluteString];
++	while ([entry hasSuffix:@"/"] && ([entry length] > 8))
++		entry = [entry substringToIndex:[entry length] - 1];
++	[list appendFormat:@"%@\r\n", entry];
++}
++
+ char *cliprdr_file_apple_get_uri_list(size_t *size)
+ {
+ 	@autoreleasepool
+@@ -68,13 +83,8 @@
+ 		NSMutableString *list = [NSMutableString string];
+ 
+ 		for (NSURL *url in get_file_urls())
+-		{
+ 			/* Finder puts file reference URLs (file:///.file/id=...) on the pasteboard */
+-			NSURL *path_url = [url filePathURL];
+-			if (!path_url)
+-				continue;
+-			[list appendFormat:@"%@\r\n", [path_url absoluteString]];
+-		}
++			append_uri_list_entry(list, url);
+ 
+ 		if ([list length] == 0)
+ 		{
+@@ -89,6 +99,69 @@
+ 			}
+ 			return NULL;
+ 		}
++
++		char *data = strdup([list UTF8String]);
++		if (data && size)
++			*size = strlen(data);
++		return data;
++	}
++}
++
++/* LanRDP cross-window paste: the offering app also mirrors the current offer as a
++ * real directory tree whose files are symlinks to the File Provider placeholders.
++ * Real directories enumerate reliably (and in a stable order) with POSIX readdir,
++ * while the dataless placeholder directories depend on on-demand File Provider
++ * enumeration. Use the mirror for the local-to-remote file list when the
++ * pasteboard is one of our offers; opening the symlinks still fetches content
++ * lazily through File Provider. */
++char *cliprdr_file_apple_get_transfer_uri_list(size_t *size)
++{
++	const char *mirror = getenv("LANRDP_CLIPBOARD_MIRROR");
++	if (!mirror || (mirror[0] == '\0'))
++		return cliprdr_file_apple_get_uri_list(size);
++
++	@autoreleasepool
++	{
++		NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
++		if (![pasteboard stringForType:@"com.lanrdp.clipboard.session"])
++			return cliprdr_file_apple_get_uri_list(size);
++
++		NSString *mirrorPath = [NSString stringWithUTF8String:mirror];
++		NSFileManager *fm = [NSFileManager defaultManager];
++		if (!mirrorPath || ![fm fileExistsAtPath:mirrorPath])
++			return cliprdr_file_apple_get_uri_list(size);
++
++		NSArray<NSURL *> *urls = get_file_urls();
++		if ([urls count] == 0)
++			return cliprdr_file_apple_get_uri_list(size);
++
++		NSMutableString *list = [NSMutableString string];
++		/* Resolve the app's `current` symlink so the list carries the concrete
++		 * generation. Otherwise two offers with the same top level names produce
++		 * the same URI list and the local file stream would not be rebuilt. */
++		NSURL *mirrorURL =
++		    [[NSURL fileURLWithPath:mirrorPath isDirectory:YES] URLByResolvingSymlinksInPath];
++		for (NSURL *url in urls)
++		{
++			NSURL *path_url = [url filePathURL];
++			if (!path_url)
++				continue;
++			NSString *name = [path_url lastPathComponent];
++			if ([name length] == 0)
++				continue;
++
++			NSURL *mapped = [mirrorURL URLByAppendingPathComponent:name];
++			if (![fm fileExistsAtPath:mapped.path])
++			{
++				/* A stale/missing mirror must not drop items: fall back to the
++				 * original File Provider URLs. */
++				return cliprdr_file_apple_get_uri_list(size);
++			}
++			append_uri_list_entry(list, mapped);
++		}
++
++		if ([list length] == 0)
++			return cliprdr_file_apple_get_uri_list(size);
+ 
+ 		char *data = strdup([list UTF8String]);
+ 		if (data && size)
+diff -ruN a/include/freerdp/client/client_cliprdr_file.h b/include/freerdp/client/client_cliprdr_file.h
+--- a/include/freerdp/client/client_cliprdr_file.h	2026-12-19 00:02:47
++++ b/include/freerdp/client/client_cliprdr_file.h	2026-12-19 00:02:47
+@@ -168,6 +168,15 @@
+ 	FREERDP_API char* cliprdr_file_context_get_local_uri_list(CliprdrFileContext* file,
+ 	                                                          size_t* size);
+ 
++	/** Like cliprdr_file_context_get_local_uri_list, but for the local-to-remote
++	 *  file list: when the macOS pasteboard holds an offer published by LanRDP,
++	 *  returns the app's fully enumerable mirror tree instead of the dataless
++	 *  File Provider placeholders. Free with free(). */
++	WINPR_ATTR_MALLOC(free, 1)
++	WINPR_ATTR_NODISCARD
++	FREERDP_API char* cliprdr_file_context_get_transfer_uri_list(CliprdrFileContext* file,
++	                                                            size_t* size);
++
+ WINPR_ATTR_NODISCARD
+ BOOL cliprdr_file_context_owns_pasteboard(CliprdrFileContext* file);
+ 

@@ -237,7 +237,42 @@ patch -p1 < patches/0012-logical-resolution-fullscreen-space.patch
 - **效果**：远端 → macOS 的文件/文件夹复制按需传输；文本双向；粘贴出的文件/文件夹权限正常。
   已知限制：两个远程窗口之间粘贴多个文件夹暂不支持。
 
+## 21. 跨窗口多文件夹剪贴板
+
+- **修改**：
+  - `Sources/FileProviderBridge.swift`：发布远端文件 offer 前，按层级递归枚举并等待所有
+    File Provider 目录的子项物化（`materializeChildren`），让 POSIX `readdir` 能看到完整目录树；
+    另在 App Group 的 `clipboard/mirror/<generation>` 下创建一棵**真实目录 + 指向 File Provider
+    占位文件的符号链接**的镜像树，并通过原子切换的 `mirror/current` 暴露；旧 generation 延迟清理；
+  - `Sources/Store.swift`：启动会话时传入 `LANRDP_CLIPBOARD_MIRROR` 指向上述 `mirror/current`；
+  - `patches/0020-clipboard-cross-session-folders.patch`：
+    - `client/SDL/SDL3/sdl_clip.cpp`：本机 → 远端的文件列表改用
+      `cliprdr_file_context_get_transfer_uri_list`，而不是直接读取占位目录；
+    - `client/common/client_cliprdr_file.c` 与
+      `include/freerdp/client/client_cliprdr_file.h`：新增 transfer URI list API；
+    - `client/common/client_cliprdr_file_apple.m/.h`：当 macOS 剪贴板带 LanRDP 会话标记时，
+      把 pasteboard 的顶层文件名映射到镜像树，并将 `current` 解析到具体 generation（同一顶层
+      名称的新 offer 也会触发列表更新）；镜像缺失或不匹配时回退到原始 File Provider 路径；
+      同时去掉目录 URL 末尾的 `/`（WinPR 的 `FindFirstFile` 按路径查找时会把尾部斜杠当成
+      空文件名，Finder 或 Microsoft Remote Desktop 复制出的文件夹因此无法生成文件列表）。
+- **原因**：File Provider 占位目录是「按需枚举」的，另一个窗口用 POSIX `readdir` 读取多个顶层
+  文件夹时可能拿到不完整或顺序不一致的目录列表；而生成文件描述符列表与生成文件内容列表是
+  两次独立遍历，顺序不一致会让远端按错误索引取文件。真实目录加符号链接的镜像树可稳定枚举，
+  符号链接仍把内容读取交给 File Provider，因此不会提前下载。
+- **效果**：两个远程窗口之间可以复制/粘贴多个文件夹（含子目录）；文件内容仍在远端请求时才传输；
+  单个文件夹、文件、文本的跨窗口复制以及远端 → macOS 的按需粘贴保持原有行为。
+
+## 附：SDL3 3.4.20 修改
+
+- **修改**：`src/video/cocoa/SDL_cocoaclipboard.m` 的 `GetMimeTypes` 先把剪贴板每个 item 的类型
+  快照到 `NSMutableArray`，再统一计数和拷贝，不再分两次读取 `[item types]`
+  （`patches/sdl-0001-clipboard-mime-snapshot.patch`）。
+- **原因**：`NSPasteboardItem` 可能由 lazy provider 支撑，类型列表在两次遍历之间变化时，
+  按第一次计数分配的数组会在第二次填充时留下 NULL，随后 `SDL_SaveClipboardMimeTypes`
+  对 NULL 调用 `SDL_strdup` 崩溃（切换回远程窗口触发 `windowDidBecomeKey` 时发生）。
+- **效果**：切回远程窗口时不再因剪贴板类型解析崩溃；对外的剪贴板类型内容不变。
+
 修改日期：2026-11-08，2026-11-13 增补第 8 项，2026-11-15 增补第 9、10、11 项，
 2026-11-17 增补第 12 项，2026-11-19 增补第 13 项，2026-11-20 增补第 14 项，
 2026-11-24 增补第 15 项，2026-11-30 增补第 16 项，2026-12-07 增补第 17、18 项，
-2026-12-14 增补第 19 项，2026-12-18 增补第 20 项。
+2026-12-14 增补第 19 项，2026-12-18 增补第 20 项，2026-12-19 增补第 21 项。

@@ -1,0 +1,81 @@
+diff -ruN a/src/video/cocoa/SDL_cocoaclipboard.m b/src/video/cocoa/SDL_cocoaclipboard.m
+--- a/src/video/cocoa/SDL_cocoaclipboard.m	2026-12-19 17:57:55
++++ b/src/video/cocoa/SDL_cocoaclipboard.m	2026-12-19 17:57:55
+@@ -136,6 +136,11 @@
+     bool has_text_uri = false;
+     NSUInteger nitems = [items count];
+     if (nitems > 0) {
++        /* Snapshot the type strings once. NSPasteboardItem can be backed by a lazy
++         * provider whose types change between iterations; counting them in one
++         * pass and filling the array in a second pass could then leave NULL
++         * entries and crash SDL_SaveClipboardMimeTypes. */
++        NSMutableArray<NSString *> *formats = [NSMutableArray array];
+         for (NSPasteboardItem *item in items) {
+             NSArray<NSString *> *types = [item types];
+             for (NSString *type in types) {
+@@ -143,55 +148,32 @@
+                     UTType *uttype = [UTType typeWithIdentifier:type];
+                     NSString *mime_type = [uttype preferredMIMEType];
+                     if (mime_type) {
+-                        NSUInteger len = [mime_type lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+-                        formatsSz += len;
+-                        ++nformats;
++                        [formats addObject:mime_type];
+                         if (!has_text_uri && [mime_type isEqualToString:@"text/uri-list"]) {
+                             has_text_uri = true;
+                         }
+                     }
+                 }
+-                NSUInteger len = [type lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+-                formatsSz += len;
+-                ++nformats;
++                [formats addObject:type];
+             }
+         }
+ 
+         // Synthesize the "text/uri-list" type from URLs, if only the latter is present.
+         if (has_urls && !has_text_uri) {
+-            NSUInteger len = [@"text/uri-list" lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+-            formatsSz += len;
+-            ++nformats;
++            [formats addObject:@"text/uri-list"];
+         }
++        nformats = (int)[formats count];
++        for (NSString *format in formats) {
++            formatsSz += (int)[format lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
++        }
+ 
+         new_mime_types = SDL_AllocateTemporaryMemory((nformats + 1) * sizeof(char *) + formatsSz);
+         if (new_mime_types) {
+             int i = 0;
+             char *strPtr = (char *)(new_mime_types + nformats + 1);
+-            for (NSPasteboardItem *item in items) {
+-                NSArray<NSString *> *types = [item types];
+-                for (NSString *type in types) {
+-                    if (@available(macOS 11.0, *)) {
+-                        UTType *uttype = [UTType typeWithIdentifier:type];
+-                        NSString *mime_type = [uttype preferredMIMEType];
+-                        if (mime_type) {
+-                            NSUInteger len = [mime_type lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+-                            SDL_memcpy(strPtr, [mime_type UTF8String], len);
+-                            new_mime_types[i++] = strPtr;
+-                            strPtr += len;
+-                        }
+-                    }
+-                    NSUInteger len = [type lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+-                    SDL_memcpy(strPtr, [type UTF8String], len);
+-                    new_mime_types[i++] = strPtr;
+-                    strPtr += len;
+-                }
+-            }
+-
+-            if (has_urls && !has_text_uri) {
+-                NSString *text_uri_list = @"text/uri-list";
+-                NSUInteger len = [text_uri_list lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+-                SDL_memcpy(strPtr, [text_uri_list UTF8String], len);
++            for (NSString *format in formats) {
++                NSUInteger len = [format lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
++                SDL_memcpy(strPtr, [format UTF8String], len);
+                 new_mime_types[i++] = strPtr;
+                 strPtr += len;
+             }

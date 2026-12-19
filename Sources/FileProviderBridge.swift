@@ -42,6 +42,13 @@ final class FileProviderBridge {
         groupURL?.appendingPathComponent("clipboard", isDirectory: true)
     }
 
+    /// Stable path the RDP clients use to read the current offer's file tree as a
+    /// normal directory tree (see `createMirror`). Kept separate from the File
+    /// Provider root so readers never have to enumerate dataless placeholders.
+    var mirrorCurrentURL: URL? {
+        clipboardDir?.appendingPathComponent("mirror/current", isDirectory: true)
+    }
+
     func unregister(_ bridge: ClipboardBridge) {
         lock.lock()
         if offerBridge === bridge { offerBridge = nil }
@@ -277,6 +284,8 @@ final class FileProviderBridge {
         }
         _ = try? fm.contentsOfDirectory(atPath: root.path)
         let tops = entries.filter { $0.parent.isEmpty }
+        let rootListed = materializeChildren(of: root, children: tops)
+        ClipLog.log("root children materialized=\(rootListed) count=\(tops.count)")
         var urls: [NSURL] = []
         for e in tops {
             let candidate = root.appendingPathComponent(e.name)
@@ -293,6 +302,35 @@ final class FileProviderBridge {
             ClipLog.log("placeholder \(e.name) exists=\(appeared) dir=\(e.isDir)")
             urls.append(candidate as NSURL)
         }
+
+        // A reader that copies the pasteboard (another LanRDP session or Microsoft
+        // Remote Desktop) walks these placeholders with POSIX readdir. The system only
+        // lists a File Provider directory after it has been enumerated, and before
+        // this it has only enumerated the root. Walk the whole tree here, before the
+        // pasteboard is published, so every folder already has its children when the
+        // reader starts. Without this, a paste with several folders can be built from
+        // incomplete directory listings (readdir on a not-yet-enumerated placeholder
+        // looks empty).
+        var childrenByParent: [String: [TreeEntry]] = [:]
+        for e in entries {
+            childrenByParent[e.parent, default: []].append(e)
+        }
+        let directories = entries.filter { $0.isDir }
+            .sorted { ($0.path.split(separator: "/").count) < ($1.path.split(separator: "/").count) }
+        var incomplete = 0
+        for dir in directories {
+            let dirURL = root.appendingPathComponent(dir.path, isDirectory: true)
+            let children = childrenByParent[dir.path] ?? []
+            let ok = materializeChildren(of: dirURL, children: children)
+            if !ok { incomplete += 1 }
+            ClipLog.log("dir \(dir.path) children=\(children.count) materialized=\(ok)")
+        }
+        if incomplete > 0 {
+            ClipLog.log("WARNING: \(incomplete) directories did not list before publish")
+        }
+
+        createMirror(entries: entries, root: root, generation: gen)
+
         if urls.isEmpty {
             ClipLog.log("no file items in offer")
             return
@@ -308,6 +346,107 @@ final class FileProviderBridge {
             }
             let ok = pb.writeObjects(urls)
             ClipLog.log("pasteboard FileProvider write=\(ok) urls=\(urls.count) marker=\(marker != nil)")
+        }
+    }
+
+    /// Wait until File Provider has materialized the listing of `dirURL` (i.e. its
+    /// children are visible to POSIX `readdir`), then make the placeholders writable.
+    private func materializeChildren(of dirURL: URL, children: [TreeEntry]) -> Bool {
+        let fm = FileManager.default
+        let expected = Set(children.map { $0.name })
+        if expected.isEmpty {
+            _ = try? fm.contentsOfDirectory(atPath: dirURL.path)
+            return true
+        }
+        for attempt in 0..<120 {
+            if let names = try? fm.contentsOfDirectory(atPath: dirURL.path),
+               expected.isSubset(of: Set(names)) {
+                for child in children {
+                    let path = dirURL.appendingPathComponent(child.name).path
+                    makePlaceholderWritable(path, isDirectory: child.isDir)
+                }
+                return true
+            }
+            if attempt % 20 == 0 {
+                // Asking the system to enumerate the same directory again nudges a
+                // stalled File Provider enumeration without changing the manifest.
+                _ = try? fm.contentsOfDirectory(atPath: dirURL.path)
+            }
+            usleep(50_000)
+        }
+        return false
+    }
+
+    /// Expose the current offer as a real directory tree whose files are symlinks
+    /// to the File Provider placeholders. Another LanRDP window (the local→remote
+    /// side of a cross-window copy) reads this tree with POSIX `readdir`; real
+    /// directories always enumerate, while dataless placeholder directories depend
+    /// on on-demand File Provider enumeration and could come back empty or in a
+    /// different order between the two walks that build the file descriptor list
+    /// and the content list. Opening a symlink still goes through File Provider, so
+    /// content is downloaded only when the remote asks for it.
+    private func createMirror(entries: [TreeEntry], root: URL, generation: Int) {
+        guard let clip = clipboardDir else { return }
+        let fm = FileManager.default
+        let base = clip.appendingPathComponent("mirror", isDirectory: true)
+        try? fm.createDirectory(at: base, withIntermediateDirectories: true)
+        let genDir = base.appendingPathComponent("\(generation)", isDirectory: true)
+        try? fm.removeItem(at: genDir)
+        do {
+            try fm.createDirectory(at: genDir, withIntermediateDirectories: true)
+        } catch {
+            ClipLog.log("mirror create error \(error)")
+            return
+        }
+
+        let ordered = entries.sorted {
+            $0.path.split(separator: "/").count < $1.path.split(separator: "/").count
+        }
+        var symlinks = 0
+        for entry in ordered {
+            let dest = genDir.appendingPathComponent(entry.path)
+            if entry.isDir {
+                try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
+            } else {
+                let parent = dest.deletingLastPathComponent()
+                try? fm.createDirectory(at: parent, withIntermediateDirectories: true)
+                try? fm.removeItem(at: dest)
+                let target = root.appendingPathComponent(entry.path).path
+                do {
+                    try fm.createSymbolicLink(atPath: dest.path, withDestinationPath: target)
+                    symlinks += 1
+                } catch {
+                    ClipLog.log("mirror symlink error \(entry.path): \(error)")
+                }
+            }
+        }
+
+        // Point `current` at this generation atomically; a reader that resolved
+        // the path a moment ago keeps using the previous generation.
+        let current = base.appendingPathComponent("current")
+        let tmp = base.appendingPathComponent(".current-\(UUID().uuidString)")
+        unlink(tmp.path)
+        if symlink("\(generation)", tmp.path) == 0 {
+            if rename(tmp.path, current.path) != 0 {
+                try? fm.removeItem(at: current)
+                try? fm.createSymbolicLink(atPath: current.path, withDestinationPath: "\(generation)")
+                unlink(tmp.path)
+            }
+        } else {
+            try? fm.removeItem(at: current)
+            try? fm.createSymbolicLink(atPath: current.path, withDestinationPath: "\(generation)")
+        }
+        ClipLog.log("mirror gen=\(generation) entries=\(entries.count) symlinks=\(symlinks)")
+
+        // Remove generations that no active paste should still be reading.
+        if let names = try? fm.contentsOfDirectory(atPath: base.path) {
+            for name in names where name != "current" && name != "\(generation)" && !name.hasPrefix(".") {
+                let url = base.appendingPathComponent(name)
+                if let d = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate, Date().timeIntervalSince(d) > 600 {
+                    try? fm.removeItem(at: url)
+                }
+            }
         }
     }
 
